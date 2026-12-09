@@ -1,13 +1,13 @@
 'use strict';
-const C=NoteMarkCore,$=id=>document.getElementById(id),controls=['convert','restore','generate','inspect'];
-let ready=false,busy=false,store,lastBridge=0;
+const C=NoteMarkCore,$=id=>document.getElementById(id),controls=['convert','generate','inspect','exportpage'];
+let ready=false,busy=false,lastBridge=0;
 function updateBridge(){const connected=Date.now()-lastBridge<4000;
  $('connection').textContent=connected?'扩展已连接':'扩展未连接：回车、⌘, 和高亮不可用';
  $('autoenter').disabled=!connected||!$('bridge').checked;
  // Preserve the selected default while the extension is connecting.
 }
 setInterval(updateBridge,1000);
-function sendSettings(){parent.postMessage({channel:'notemark.v2',hostCommand:'settings',ready:ready&&!busy&&$('bridge').checked,autoEnter:$('autoenter').checked},'https://onenote.officeapps.live.com');}
+function sendSettings(){parent.postMessage({channel:'notemark.v2',hostCommand:'settings',ready:ready&&!busy&&$('bridge').checked,autoEnter:$('autoenter').checked,pageExport:true},'https://onenote.officeapps.live.com');}
 $('bridge').onchange=()=>{updateBridge();sendSettings();};
 $('autoenter').onchange=sendSettings;
 $('bridge').checked=true;$('autoenter').checked=true;
@@ -19,7 +19,6 @@ const hostPending=new Map();
 function hostHighlight(text,ranges){const id=crypto.randomUUID();return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{hostPending.delete(id);reject(Error('高亮步骤未响应，原文备份已保留'));},5000);hostPending.set(id,{resolve,reject,timer});parent.postMessage({channel:'notemark.v2',hostCommand:'highlight',id,text,ranges},'https://onenote.officeapps.live.com');});}
 function hostRemoveList(text){const id=crypto.randomUUID();return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{hostPending.delete(id);reject(Error('清除原生列表编号超时，请检查当前行'));},5000);hostPending.set(id,{resolve,reject,timer});parent.postMessage({channel:'notemark.v2',hostCommand:'removeList',id,text},'https://onenote.officeapps.live.com');});}
 function highlights(html){const doc=new DOMParser().parseFromString(html,'text/html'),ranges=[];let position=0;function walk(n,active=false){if(n.nodeType===3){if(active&&n.textContent)ranges.push({start:position,length:[...n.textContent].length,text:n.textContent});position+=[...n.textContent].length;return;}if(n.nodeType!==1)return;for(const child of n.childNodes)walk(child,active||(!n.getAttribute?.('data-notemark-decoration')&&!!n.style.backgroundColor));}walk(doc.body);return ranges;}
-try{store=new C.SourceStore(localStorage);}catch(e){$('status').textContent='浏览器存储不可用：'+e.message;}
 function report(v){$('log').textContent=(JSON.stringify(v,null,2)+'\n'+$('log').textContent).slice(0,12000);}
 function status(s){$('status').textContent=s;}
 // The web editor may expose extra empty layout paragraphs absent from Office.js.
@@ -108,7 +107,7 @@ async function snapshot(hint,includeHtml=true,anchor=null,afterWrite=false,captu
  if(includeHtml){p.richText.load('text');html=p.richText.getHtml();await ctx.sync();}
  else if(!textLoaded){p.richText.load('text');await ctx.sync();}else if(listInfo)await ctx.sync();
  const info=listInfo?.value;let list=anchor?.list||dom?.list||null;if(info&&info.listType!=='None'){if(info.listType==='Number'&&info.numberType!=='Arabic')throw Error('暂不转换这种编号样式。');list={type:info.listType==='Number'?'ol':'ul',start:Math.max(1,Number(info.index)||1)};}
- const visualList=anchor?.visualList||dom?.visualList||null;if(location&&capture){location.list=list;location.visualList=visualList;}
+ const visualList=anchor?.visualList||dom?.visualList||null;if(location&&capture){location.list=list;location.visualList=visualList;location.displayHighlight=dom?.displayHighlight??null;}
  return {list,visualList,location,notebook:book.id,page:page.id,paragraph:p.id,text:C.stripEnd(p.richText.text),html:html?.value};
 });}
 const read=()=>new Promise((resolve,reject)=>Office.context.document.getSelectedDataAsync(Office.CoercionType.Text,r=>r.status===Office.AsyncResultStatus.Succeeded?resolve(r.value):reject(r.error)));
@@ -123,30 +122,38 @@ async function run(mode,fromBridge=false,anchor=null){
   const readMs=performance.now()-start;
   const raw=C.stripEnd(selected);
   if(!raw||raw!==before.text)throw Error('请完整选中当前段落，避免覆盖部分文字。');
-  let html,source,ranges=[],generated=false;
+  let html,source,toggleSource=null,ranges=[],rendered;
   if(mode==='toggle'){
-   const exact=store.get(before,before.text,before.html,{allowStale:true});
-   mode=exact!==null?'restore':(!before.list&&!before.visualList&&C.parse(raw).changed?'convert':'restore');
+   toggleSource=C.fromHtml(before.html,before.list,before.visualList,{onlyIfFormatted:true,displayHighlight:anchor?.displayHighlight});
+   if(toggleSource!==null)mode='restore';
+   else if(C.parse(raw).changed)mode='convert';
+   else{
+    status('当前段落没有可切换的 Markdown 格式。');
+    return {unchanged:true,text:raw};
+   }
   }
   const restoring=mode==='restore'||mode==='generate';
   if(restoring){
-   source=mode==='generate'?null:store.get(before,before.text,before.html,{allowStale:true});
-   if(source===null){source=C.fromHtml(before.html,before.list,before.visualList);generated=true;}
+   source=toggleSource??C.fromHtml(before.html,before.list,before.visualList,{displayHighlight:anchor?.displayHighlight});
+   if(source===raw&&!before.list&&!before.visualList){
+    status('当前段落已是 Markdown 文本。');
+    return {unchanged:true,generated:true,text:raw};
+   }
    html='<p>'+C.esc(source)+'</p>';
   }
-  else{source=before.list&&!C.parse(raw).list?(before.list.type==='ol'?before.list.start+'. ':'- ')+raw:raw;const parsed=C.renderHaru(source,before.list);if(!parsed.changed){status('当前行没有可转换的标记。');return {unchanged:true,text:raw};}html=parsed.html;ranges=highlights(html);if(ranges.length&&!fromBridge)throw Error('高亮需要配套网页扩展；本次未修改正文。');}
+  else{source=before.list&&!C.parse(raw).list?(before.list.type==='ol'?before.list.start+'. ':'- ')+raw:raw;rendered=C.renderHaru(source,before.list);if(!rendered.changed){status('当前行没有可转换的标记。');return {unchanged:true,text:raw};}html=rendered.html;ranges=highlights(html);if(ranges.length&&!fromBridge)throw Error('高亮需要配套网页扩展；本次未修改正文。');}
   if(restoring&&before.list&&!fromBridge)throw Error('请用 ⌘, 或重新生成按钮还原列表项。');
-  store.prepare(before,restoring?before.text:source);
   if(await read()!==selected)throw Error('选区已变化，已取消。');
+  // Keep one pre-write recovery snapshot, separate from Markdown conversion.
+  localStorage.setItem('notemark.pending.v1',JSON.stringify({source:raw,at:Date.now()}));
   // Do not retry writes: a delayed successful write must never be duplicated.
   const tw=performance.now();wrote=true;await write(html);const writeMs=performance.now()-tw;
-  const expected=restoring?source:C.renderHaru(source,before.list).text;
+  const expected=restoring?source:rendered.text;
   if(ranges.length)await hostHighlight(expected,ranges);
   if(before.list)await hostRemoveList(expected);
-  const after=await snapshot(expected,!restoring,anchor,true);
+  const after=await snapshot(expected,false,anchor,true);
   if(after.text!==expected)throw Error('接口已返回，但正文未通过核对。请检查正文；未自动重试。');
-  if(!restoring)store.put({...after,list:C.renderHaru(source,before.list).list},source,after.text,after.html);
-  const result={list:restoring?null:C.renderHaru(source,before.list).list,mode,generated,text:expected,readMs,writeMs,verifyMs:performance.now()-tw-writeMs,totalMs:performance.now()-start,paragraph:after.paragraph};report(result);status((generated?'已根据当前格式生成 Markdown（接口未提供的高亮无法恢复）。':'已完成。')+' 耗时 '+Math.round(result.totalMs)+' ms。');return result;
+  const result={list:restoring?null:rendered.list,mode,generated:restoring,text:expected,readMs,writeMs,verifyMs:performance.now()-tw-writeMs,totalMs:performance.now()-start,paragraph:after.paragraph};report(result);status((restoring?'已根据当前格式生成 Markdown。':'已完成。')+' 耗时 '+Math.round(result.totalMs)+' ms。');return result;
  }catch(e){e.wrote=wrote;status(e.message||String(e));report({error:e.message||String(e),code:e.code});throw e;}
  finally{busy=false;controls.forEach(id=>$(id).disabled=!ready);}
 }
@@ -169,9 +176,75 @@ function generateCurrent(){
   parent.postMessage({channel:'notemark.v2',hostCommand:'generate',id},'https://onenote.officeapps.live.com');
  });
 }
-for(const id of controls)$(id).onclick=()=> (id==='generate'?generateCurrent():run(id)).catch(e=>status(e.message||String(e)));
+async function readPageMarkdown(){
+ return OneNote.run(async ctx=>{
+  const page=ctx.application.getActivePage();
+  page.load('title');page.contents.load('items/type,items/top,items/left');
+  await ctx.sync();
+  if(!$('allpages').checked&&page.title.trim()!=='NoteMark Web Test')throw Error('已限制为测试页。');
+  const regions=[...page.contents.items].sort((a,b)=>a.top-b.top||a.left-b.left);
+  if(regions.length>400)throw Error('这页内容块过多，请分到较小的页面后导出。');
+  for(const region of regions)if(region.type==='Outline')region.outline.paragraphs.load('items/id,items/type');
+  await ctx.sync();
+  const blocks=[];
+  for(const region of regions){
+   if(region.type!=='Outline'){blocks.push({type:region.type});continue;}
+   for(const paragraph of region.outline.paragraphs.items)blocks.push({type:paragraph.type,paragraph});
+   if(blocks.length>400)throw Error('这页段落过多，请分到较小的页面后导出。');
+  }
+  for(const item of blocks){
+   if(item.type!=='RichText')continue;
+   // Inspect nested structures before offering an export.
+   item.paragraph.paragraphs.load('items/id');
+   item.html=item.paragraph.richText.getHtml();
+   item.info=item.paragraph.getParagraphInfo?.();
+  }
+  await ctx.sync();
+  return C.pageMarkdown(page.title,blocks,item=>{
+   const paragraph=item.paragraph;
+   if(paragraph.paragraphs.items.length)throw Error('暂不导出包含子段落的块。');
+   const info=item.info?.value;
+   let list=null;
+   if(info&&info.listType!=='None'){
+    if(info.listType==='Number'&&info.numberType!=='Arabic')throw Error('暂不导出这种编号样式。');
+    list={type:info.listType==='Number'?'ol':'ul',start:Math.max(1,Number(info.index)||1)};
+   }
+   return C.fromHtml(item.html.value,list);
+  });
+ });
+}
+async function prepareExport(){
+ if(!ready||busy)throw Error('正在处理，请稍后重试。');
+ busy=true;controls.forEach(id=>$(id).disabled=true);
+ const preview=$('exporttext'),copy=$('copyexport'),download=$('downloadexport');
+ preview.value='';preview.hidden=true;copy.disabled=true;download.disabled=true;
+ try{
+  const result=await readPageMarkdown();
+  preview.value=result.markdown;preview.hidden=false;
+  copy.disabled=!result.markdown;download.disabled=!result.markdown;
+  status(result.omitted?'Markdown 已生成，有 '+result.omitted+' 个内容块未导出，已在结果中标记。':'当前页 Markdown 已生成。');
+  return result;
+ }finally{busy=false;controls.forEach(id=>$(id).disabled=!ready);}
+}
+$('copyexport').onclick=async()=>{
+ const preview=$('exporttext');
+ if(!preview.value)return;
+ try{await navigator.clipboard.writeText(preview.value);status('已复制 Markdown。');}
+ catch{preview.focus();preview.select();status('浏览器拒绝自动复制。已选中结果，请按系统复制快捷键。');}
+};
+$('downloadexport').onclick=()=>{
+ const markdown=$('exporttext').value;
+ if(!markdown)return;
+ const url=URL.createObjectURL(new Blob([markdown],{type:'text/markdown;charset=utf-8'}));
+ const link=document.createElement('a');
+ link.href=url;link.download='NoteMark.md';
+ document.body.append(link);link.click();link.remove();
+ setTimeout(()=>URL.revokeObjectURL(url),30000);
+};
+for(const id of controls)$(id).onclick=()=> (
+ id==='exportpage'?prepareExport():id==='generate'?generateCurrent():run(id)
+).catch(e=>status(e.message||String(e)));
 $('backup').onclick=()=>{try{const r=JSON.parse(localStorage.getItem('notemark.pending.v1')||'null');$('backuptext').hidden=false;$('backuptext').value=r?.source||'没有备份记录';}catch(e){status('无法读取原文备份：'+e.message);}};
-$('clear').onclick=()=>{if(!store||!confirm('清空后无法精确恢复旧原文。确定清空本地记录？'))return;store.clear();$('backuptext').value='';status('本地原文记录已清空。');};
 // The paired extension runs only in the OneNote editor. Do not accept other origins or nested senders.
 window.addEventListener('message',async e=>{
  if(e.origin!=='https://onenote.officeapps.live.com'||e.source!==parent)return;
@@ -179,9 +252,9 @@ window.addEventListener('message',async e=>{
  if(e.data?.channel!=='notemark.v2')return;
  if(e.data.mode==='ping'){lastBridge=Date.now();updateBridge();}
  if(e.data.mode!=='ping'&&!$('bridge').checked)return;
- const {id,mode}=e.data;if(typeof id!=='string'||!['convert','restore','toggle','generate','ping','anchor','continue'].includes(mode))return;
- try{const result=mode==='ping'?{ready:ready&&!busy&&$('bridge').checked,autoEnter:$('autoenter').checked}:mode==='anchor'?await snapshot(undefined,false,null,false,true,e.data.anchor):mode==='continue'?await continueList(e.data.anchor):await run(mode,true,e.data.anchor);e.source.postMessage({channel:'notemark.v2',id,ok:true,result},e.origin);}
+ const {id,mode}=e.data;if(typeof id!=='string'||!['convert','restore','toggle','generate','ping','anchor','continue','export-page'].includes(mode))return;
+ try{const result=mode==='ping'?{ready:ready&&!busy&&$('bridge').checked,autoEnter:$('autoenter').checked,pageExport:true}:mode==='export-page'?await prepareExport():mode==='anchor'?await snapshot(undefined,false,null,false,true,e.data.anchor):mode==='continue'?await continueList(e.data.anchor):await run(mode,true,e.data.anchor);e.source.postMessage({channel:'notemark.v2',id,ok:true,result},e.origin);}
  catch(err){e.source.postMessage({channel:'notemark.v2',id,ok:false,error:err.message||String(err),wrote:err.wrote},e.origin);}
 });
 if(typeof Office==='undefined')status('Office.js 未加载。');
-else Office.onReady(info=>{ready=info.host==='OneNote'&&!!store;controls.forEach(id=>$(id).disabled=!ready);status(ready?'已连接 OneNote。':'请从 OneNote 加载项菜单打开。');report(info);});
+else Office.onReady(info=>{ready=info.host==='OneNote';controls.forEach(id=>$(id).disabled=!ready);status(ready?'已连接 OneNote。':'请从 OneNote 加载项菜单打开。');report(info);});

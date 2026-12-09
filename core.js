@@ -117,8 +117,31 @@ function markdownFromRuns(runs,heading=0){
  if(parse(source).text!==expected)throw Error('当前格式组合无法可靠生成 Markdown，正文未修改。');
  return source;
 }
-function fromHtml(html,nativeList=null,visualHint=null){
- const doc=new DOMParser().parseFromString(html,'text/html'),runs=[];let heading=0;
+function mergeDisplayHighlight(runs,display){
+ if(!display?.ranges?.length)return runs;
+ const text=runs.map(run=>run.text).join('');
+ if(text!==display.text)throw Error('页面显示和正文接口的文字不同，无法核对高亮。');
+ const marked=new Uint8Array(text.length);
+ for(const {start,end} of display.ranges){
+  if(!Number.isInteger(start)||!Number.isInteger(end)||start<0||end<=start||end>text.length)throw Error('无法核对高亮范围。');
+  marked.fill(1,start,end);
+ }
+ let offset=0;
+ return runs.flatMap(run=>{
+  const parts=[];
+  for(let start=0;start<run.text.length;){
+   const highlight=marked[offset+start];
+   let end=start+1;
+   while(end<run.text.length&&marked[offset+end]===highlight)end++;
+   parts.push({...run,text:run.text.slice(start,end),highlight:!!(run.highlight||highlight)});
+   start=end;
+  }
+  offset+=run.text.length;
+  return parts;
+ });
+}
+function fromHtml(html,nativeList=null,visualHint=null,{onlyIfFormatted=false,displayHighlight=null}={}){
+ const doc=new DOMParser().parseFromString(html,'text/html');let runs=[],heading=0;
  if(doc.querySelector('table,img,a,code,pre,br,script,style'))throw Error('本段含暂不支持还原的内容，正文未修改。');
  const lists=doc.querySelectorAll('ol,ul'),items=doc.querySelectorAll('li');
  if(lists.length>1||items.length>1)throw Error('请只还原单个一级列表项。');
@@ -130,12 +153,16 @@ function fromHtml(html,nativeList=null,visualHint=null){
   if(n.nodeType===3){runs.push({...style,text:n.textContent});return;}
   if(n.nodeType!==1)return;
   const tag=n.tagName.toLowerCase(),css=n.style,next={...style};
-  if(/^h[1-6]$/.test(tag))heading=Number(tag[1]);
+  const isHeading=/^h[1-6]$/.test(tag);
+  if(isHeading)heading=Number(tag[1]);
   if(['b','strong'].includes(tag))next.bold=true;
   if(['i','em'].includes(tag))next.italic=true;
   if(['s','del','strike'].includes(tag))next.strike=true;
   if(tag==='mark')next.highlight=true;
-  if(css.fontWeight)next.bold=css.fontWeight==='bold'||Number(css.fontWeight)>=600;
+  const haruHeadingBase=heading&&tag==='span'&&/\b(?:Roboto Slab|SimSun)\b/i.test(css.fontFamily||'')&&
+   ['#0c0c0c','rgb(12, 12, 12)','#461289','rgb(70, 18, 137)'].includes(css.color);
+  // The heading marker already restores Haru's base bold style.
+  if(css.fontWeight&&!isHeading&&!haruHeadingBase)next.bold=css.fontWeight==='bold'||Number(css.fontWeight)>=600;
   if(css.fontStyle)next.italic=css.fontStyle==='italic';
   if(css.textDecoration.includes('line-through'))next.strike=true;
   if(css.backgroundColor)next.background=css.backgroundColor;
@@ -145,6 +172,7 @@ function fromHtml(html,nativeList=null,visualHint=null){
   for(const child of n.childNodes)walk(child,next);
  }
  walk(doc.body);
+ runs=mergeDisplayHighlight(runs,displayHighlight);
  let visibleList=null;
  const markerText=runs.map(r=>r.text).join('').match(/^(\d{1,9}\.|•)\u00a0{2}[\u00a0 ]/);
  if(markerText){
@@ -158,46 +186,38 @@ function fromHtml(html,nativeList=null,visualHint=null){
  const all=runs.map(r=>r.text).join(''),prefix=prefixes.find(p=>all.startsWith(p));
  if((heading===2||heading===3)&&prefix){
   const expected=heading===2?'rgb(128, 30, 255)':'rgb(65, 105, 225)';
-  let checked=0;for(const r of runs){if(checked>=4)break;if(r.background!==expected&&r.background!==(heading===2?'#801eff':'#4169e1')&&!(!r.background&&r.fontSize===(heading===2?'15.5pt':'12.5pt')))throw Error('无法确认标题装饰格式，请使用已保存的原文还原。');checked+=r.text.length;}
+  let checked=0;for(const r of runs){if(checked>=4)break;if(r.background!==expected&&r.background!==(heading===2?'#801eff':'#4169e1')&&!(!r.background&&r.fontSize===(heading===2?'15.5pt':'12.5pt')))throw Error('无法确认标题装饰格式。');checked+=r.text.length;}
   let left=prefix.length;while(left&&runs.length){const n=Math.min(left,runs[0].text.length);runs[0].text=runs[0].text.slice(n);left-=n;if(!runs[0].text)runs.shift();}
  }
- list=visibleList||list;const markdown=markdownFromRuns(runs,heading);return list?(list.type==='ol'?list.start+'. ':'- ')+markdown:markdown;
+ list=visibleList||list;
+ if(onlyIfFormatted&&!list&&!heading&&!runs.some(r=>(r.bold||r.italic||r.strike||r.highlight)&&r.text.trim()))return null;
+ const markdown=markdownFromRuns(runs,heading);return list?(list.type==='ol'?list.start+'. ':'- ')+markdown:markdown;
 }
-// Compare effective character formatting, not OneNote's transient span layout.
-function fingerprint(html,normalizeList=false){
- if(typeof DOMParser==='undefined')return html;
- const doc=new DOMParser().parseFromString(html,'text/html'),out=[];
- function walk(node,style={}){
-  if(node.nodeType===3){for(const ch of node.textContent)out.push([ch,style]);return;}
-  if(node.nodeType!==1)return;
-  const next={...style},tag=node.tagName.toLowerCase(),css=node.style;
-  if(['b','strong'].includes(tag))next.bold=true;
-  if(['i','em'].includes(tag))next.italic=true;
-  if(['s','del','strike'].includes(tag))next.strike=true;
-  if(css.fontWeight)next.bold=css.fontWeight==='bold'||Number(css.fontWeight)>=600;
-  if(css.fontStyle)next.italic=css.fontStyle==='italic';
-  if(css.textDecoration.includes('line-through'))next.strike=true;
-  if(css.backgroundColor)next.background=css.backgroundColor;
-  if(css.fontSize)next.fontSize=css.fontSize;
-  if(css.color)next.color=css.color;
-  if(css.fontSize)next.size=css.fontSize;
-  if(css.fontFamily)next.font=css.fontFamily;
-  if(/^h[1-6]$/.test(tag))next.heading=tag;
-  // Stable property order, independent of the source span nesting.
-  const normalized=Object.fromEntries(Object.entries(next).filter(([,v])=>v).sort(([a],[b])=>a.localeCompare(b)));
-  for(const child of node.childNodes)walk(child,normalized);
- }
- walk(doc.body);if(normalizeList){const m=/^(?:\d{1,9}\.|•)\u00a0{2}[\u00a0 ]/.exec(out.map(x=>x[0]).join(''));if(m)out[m[0].length-1][0]=' ';}return JSON.stringify(out);
-}
-const normalizeListText=s=>s.replace(/^((?:\d{1,9}\.|•)\u00a0{2})[\u00a0 ]/,'$1 ');
 const stripEnd=s=>s.replace(/\r?\n$|\r$/,'');
-const key=c=>JSON.stringify([c.notebook,c.page,c.paragraph]);
-class SourceStore{
- constructor(storage){this.storage=storage;this.name='notemark.sources.v1';this.records={};try{const value=JSON.parse(storage.getItem(this.name)||'{}');if(value&&typeof value==='object'&&!Array.isArray(value))this.records=Object.fromEntries(Object.entries(value).filter(([,v])=>v&&typeof v.source==='string'&&typeof v.at==='number'));}catch{}}
- prepare(context,source){this.storage.setItem('notemark.pending.v1',JSON.stringify({context,source,at:Date.now()}));}
- put(context,source,text,html){const records={...this.records,[key(context)]:{source,text,html,list:context.list||null,at:Date.now()}};const entries=Object.entries(records).sort((a,b)=>b[1].at-a[1].at).slice(0,500);this.storage.setItem(this.name,JSON.stringify(Object.fromEntries(entries)));this.records=Object.fromEntries(entries);}
- get(context,text,html,{allowStale=false}={}){const r=this.records[key(context)];if(!r)return null;if(r.list&&(context.list||context.visualList)&&JSON.stringify(r.list)!==JSON.stringify(context.list||context.visualList)){if(allowStale)return null;throw Error('列表编号已变化，请按当前格式重新生成 Markdown。');}if((r.list?normalizeListText(r.text)!==normalizeListText(text):r.text!==text)||fingerprint(r.html,!!r.list)!==fingerprint(html,!!r.list)){if(allowStale)return null;throw Error('此段落渲染后已被编辑，不能用旧原文覆盖。');}return r.source;}
- clear(){this.storage.removeItem(this.name);this.storage.removeItem('notemark.pending.v1');this.records={};}
+// Compose a copy of the page from supported paragraph fragments.
+function pageMarkdown(title,blocks,serialize){
+ const header=String(title||'').replace(/\s+/g,' ').trim().replace(/[\\\x60*_[\]<>#~]/g,'\\$&');
+ const pieces=header?['# '+header]:[];
+ let listLines=[],listType='',omitted=0,readable=0;
+ function flushList(){if(listLines.length)pieces.push(listLines.join('\n'));listLines=[];listType='';}
+ for(const block of blocks){
+  let source=null;
+  if(block.type==='RichText'){
+   try{source=serialize(block);}catch{}
+  }
+  if(typeof source!=='string'||/[\r\n]/.test(source)){
+   flushList();omitted++;pieces.push('> [NoteMark 未导出此内容块]');continue;
+  }
+  if(!source.trim()){flushList();continue;}
+  readable++;
+  const marker=/^(?:([-+*])|\d{1,9}[.)])[ \t\u00a0]+(?=\S)/.exec(source);
+  if(!marker){flushList();pieces.push(source);continue;}
+  const type=marker[1]?'ul':'ol';
+  if(listType&&listType!==type)flushList();
+  listType=type;listLines.push(source);
+ }
+ flushList();
+ return {markdown:pieces.length?pieces.join('\n\n')+'\n':'',readable,omitted};
 }
-const api={renderHaru,normalizeConfig,parseConfig,fromHtml,markdownFromRuns,parse,esc,stripEnd,SourceStore,fingerprint};if(typeof module!=='undefined')module.exports=api;else root.NoteMarkCore=api;
+const api={pageMarkdown,renderHaru,normalizeConfig,parseConfig,fromHtml,markdownFromRuns,parse,esc,stripEnd};if(typeof module!=='undefined')module.exports=api;else root.NoteMarkCore=api;
 })(globalThis);

@@ -7,6 +7,6 @@
   <DisplayName DefaultValue="NoteMark Web 0.2"/>
   <Description DefaultValue="Markdown formatting for OneNote Web."/>
   <Hosts><Host Name="Notebook"/></Hosts>
-  <DefaultSettings><SourceLocation DefaultValue="https://haijiexua.github.io/notemark-web-test/taskpane.html?v=0.2.1"/></DefaultSettings>
+  <DefaultSettings><SourceLocation DefaultValue="https://haijiexua.github.io/notemark-web-test/taskpane.html?v=0.2.41"/></DefaultSettings>
   <Permissions>ReadWriteDocument</Permissions>
 </OfficeApp>
