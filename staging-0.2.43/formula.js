@@ -31,13 +31,31 @@ function fromDescription(value){
  description(data.tex,data.sha256,data.source,data.id);
  return {...data,tex:tex(data.tex)};
 }
-async function imageDigest(value){
+function imageBytes(value){
  if(typeof value!=='string'||value.length>6000000)throw Error('公式图片过大，未修改。');
  const base64=value.replace(/^data:image\/[a-z0-9.+-]+;base64,/i,'');
  if(!/^[a-z0-9+/]+={0,2}$/i.test(base64))throw Error('公式图片编码无效。');
- const bytes=Uint8Array.from(atob(base64),c=>c.charCodeAt(0));
+ return Uint8Array.from(atob(base64),c=>c.charCodeAt(0));
+}
+async function digest(bytes){
  const hash=await crypto.subtle.digest('SHA-256',bytes);
  return [...new Uint8Array(hash)].map(n=>n.toString(16).padStart(2,'0')).join('');
+}
+const imageDigest=async value=>digest(imageBytes(value));
+async function pixelDigest(value){
+ const bytes=imageBytes(value);
+ if(bytes.length<33||![137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82].every((byte,i)=>bytes[i]===byte))return null;
+ const header=new DataView(bytes.buffer);
+ const width=header.getUint32(16),height=header.getUint32(20);
+ if(!width||!height||width>2000||height>2000)return null;
+ const bitmap=await createImageBitmap(new Blob([bytes],{type:'image/png'}));
+ try{
+  if(bitmap.width!==width||bitmap.height!==height)return null;
+  const canvas=document.createElement('canvas');canvas.width=width;canvas.height=height;
+  const ctx=canvas.getContext('2d');ctx.drawImage(bitmap,0,0);
+  const hash=await digest(ctx.getImageData(0,0,width,height).data);
+  return width+'x'+height+':'+hash;
+ }finally{bitmap.close();}
 }
 let rendererPromise;
 async function renderer(){
@@ -80,6 +98,6 @@ async function png(value){
   return {tex:source,base64:canvas.toDataURL('image/png').split(',')[1],width,height};
  }finally{URL.revokeObjectURL(url);}
 }
-const api={tex,markdown,description,fromDescription,imageDigest,renderer,png,prefix};
+const api={tex,markdown,description,fromDescription,imageDigest,pixelDigest,renderer,png,prefix};
 if(typeof module!=='undefined')module.exports=api;else root.NoteMarkFormula=api;
 })(typeof window!=='undefined'?window:globalThis);

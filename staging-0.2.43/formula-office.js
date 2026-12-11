@@ -67,7 +67,10 @@ async function inserted(point,original,png,guard=async()=>{}){return OneNote.run
  if(p.paragraphs.items.length||extras.some(q=>q.richText.text.trim()||q.paragraphs.items.length)||point.type==='RichText'&&p.richText.text!==point.text||point.type==='Image'&&p.image.description!==original.description)throw Error('原内容或新增空行已被编辑；保留两份内容。');
  if(typeof binary.value!=='string'||!binary.value.length)return null;
  const digest=await F.imageDigest(binary.value);
- if(digest!==png.expectedSha256)throw Error('新图片与本次公式预览不一致；原内容保留，未标记其他图片。');
+ if(digest!==png.expectedSha256){
+  const pixels=png.expectedPixels&&await F.pixelDigest(binary.value).catch(()=>null);
+  if(!pixels||pixels!==png.expectedPixels)throw Error('新图片与本次公式预览不一致；原内容保留，未标记其他图片。');
+ }
  const saved=F.description(png.tex,digest,png.source,png.id);
  await guard();candidate.image.description=saved;await ctx.sync();
  return {paragraph:candidate.id,image:candidate.image.id,ids:rows.map(q=>q.id),extras:extras.map(q=>q.id),description:saved};
@@ -79,8 +82,9 @@ async function replace(point,png,guard=async()=>{}){
  if(!original.writable)throw Error('公式图片已被编辑，不能用保存的源码覆盖；可以复制源码另建公式。');
  if(typeof png.base64!=='string'||png.base64.length>4000000||![png.width,png.height].every(n=>Number.isFinite(n)&&n>0&&n<=1000))throw Error('公式图片或尺寸无效。');
  const expectedSha256=await F.imageDigest(png.base64);
+ const expectedPixels=await F.pixelDigest(png.base64).catch(()=>null);
  F.description(png.tex,expectedSha256,png.source,png.id);
- png={...png,expectedSha256};
+ png={...png,expectedSha256,expectedPixels};
  let wrote=false;
  try{
   await OneNote.run(async ctx=>{
@@ -92,7 +96,7 @@ async function replace(point,png,guard=async()=>{}){
    }
    await guard();
    if(readPending(point)?.point)throw Error('当前笔记块已有公式插入待核对，已取消此次插图。');
-   localStorage.setItem(pendingKey(point),JSON.stringify({tex:png.tex,source:png.source,id:png.id,expectedSha256,previous:original.tex,previousDescription:original.description,point,at:Date.now()}));
+   localStorage.setItem(pendingKey(point),JSON.stringify({tex:png.tex,source:png.source,id:png.id,expectedSha256,expectedPixels,previous:original.tex,previousDescription:original.description,point,at:Date.now()}));
    // Office image layout uses points; the PNG preview dimensions use CSS pixels.
    wrote=true;p.insertImageAsSibling('Before',png.base64,png.width*.75,png.height*.75);await ctx.sync();
   });
@@ -160,7 +164,7 @@ async function resumePending(guard=async()=>{}){
  const {point,key}=pending;
  const savedRecord=localStorage.getItem(key);
  const original={tex:pending.previous,sha256:point.sha256,description:pending.previousDescription??(point.type==='Image'?F.description(pending.previous,point.sha256):undefined)};
- const png={tex:F.tex(pending.tex),source:pending.source,id:pending.id,expectedSha256:pending.expectedSha256};
+ const png={tex:F.tex(pending.tex),source:pending.source,id:pending.id,expectedSha256:pending.expectedSha256,expectedPixels:pending.expectedPixels};
  // This only locates and finalizes the single existing insertion. Never insert
  // another image, even if the previous write timed out or the page was refreshed.
  const saved=await waitForImage(point,original,png,guard,8000);

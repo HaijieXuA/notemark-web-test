@@ -162,14 +162,21 @@ function fromHtml(html,nativeList=null,visualHint=null,{onlyIfFormatted=false,di
   const tag=n.tagName.toLowerCase(),css=n.style,next={...style};
   const isHeading=/^h[1-6]$/.test(tag);
   if(isHeading)heading=Number(tag[1]);
-  if(['b','strong'].includes(tag))next.bold=true;
+  if(['b','strong'].includes(tag)){next.bold=true;next.headingWeight=false;}
   if(['i','em'].includes(tag))next.italic=true;
   if(['s','del','strike'].includes(tag))next.strike=true;
   if(tag==='mark')next.highlight=true;
   const haruHeadingBase=heading&&tag==='span'&&
    ['#0c0c0c','rgb(12, 12, 12)','#461289','rgb(70, 18, 137)'].includes(css.color);
   // The heading marker already restores Haru's base bold style.
-  if(css.fontWeight&&!isHeading&&!haruHeadingBase)next.bold=css.fontWeight==='bold'||Number(css.fontWeight)>=600;
+  if(css.fontWeight&&!isHeading&&!haruHeadingBase){
+   next.bold=css.fontWeight==='bold'||Number(css.fontWeight)>=600;
+   const ink=css.color||style.color;
+   // Office can omit default black and flatten the base heading style into runs.
+   // Only normalize this weight once the heading decoration is verified below.
+   next.headingWeight=next.bold&&tag==='span'&&!style.bold&&
+    (!ink||['#000','#000000','black','rgb(0, 0, 0)','windowtext'].includes(ink.toLowerCase()));
+  }
   if(css.fontStyle)next.italic=css.fontStyle==='italic';
   if(css.textDecoration.includes('line-through'))next.strike=true;
   if(css.backgroundColor)next.background=css.backgroundColor;
@@ -195,6 +202,7 @@ function fromHtml(html,nativeList=null,visualHint=null,{onlyIfFormatted=false,di
   const expected=heading===2?'rgb(128, 30, 255)':'rgb(65, 105, 225)';
   let checked=0;for(const r of runs){if(checked>=4)break;if(r.background!==expected&&r.background!==(heading===2?'#801eff':'#4169e1')&&!(!r.background&&r.fontSize===(heading===2?'15.5pt':'12.5pt')))throw Error('无法确认标题装饰格式。');checked+=r.text.length;}
   let left=prefix.length;while(left&&runs.length){const n=Math.min(left,runs[0].text.length);runs[0].text=runs[0].text.slice(n);left-=n;if(!runs[0].text)runs.shift();}
+  for(const r of runs)if(r.headingWeight)r.bold=false;
  }
  list=visibleList||list;
  if(onlyIfFormatted&&!list&&!heading&&!runs.some(r=>(r.bold||r.italic||r.strike||r.highlight)&&r.text.trim()))return null;
