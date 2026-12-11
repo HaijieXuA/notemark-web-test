@@ -1,0 +1,65 @@
+(()=>{
+'use strict';
+const F=NoteMarkFormula,O=NoteMarkFormulaOffice;
+let target=null,editing=false,lastPreview=null,request=null;
+const container=document.createElement('details');container.id='formula-panel';container.innerHTML='<summary>独立 LaTeX 公式（首期）</summary><p>在正文独立段落输入 $$ LaTeX $$，点击“载入当前段落”。公式将保存为图片，源码随图片同步。已有公式可从列表载入并修改。</p><button id="formula-source">载入当前段落</button><button id="formula-list">读取本页公式</button><select id="formula-choice" aria-label="本页公式"><option value="">选择已有公式…</option></select><textarea id="formula-tex" aria-label="LaTeX 公式源码" placeholder="\\frac{a}{b}"></textarea><button id="formula-preview">预览公式</button><img id="formula-preview-image" alt="公式预览" hidden style="max-width:100%"><button id="formula-apply" disabled>应用到已载入的位置</button><button id="formula-resume">完成上次尚未就绪的公式插入</button><button id="formula-copy">复制 LaTeX Markdown</button><p id="formula-status">尚未载入公式位置。首期不处理行内公式和嵌套内容。</p>';
+document.body.append(container);
+const el=id=>document.getElementById('formula-'+id),say=text=>el('status').textContent=text;
+const hostRequests=new Map();
+function host(command,extra={}){
+ const id=crypto.randomUUID();return new Promise((resolve,reject)=>{
+  const timer=setTimeout(()=>{hostRequests.delete(id);reject(Error('扩展未响应；原内容保留。'));},5000);
+  hostRequests.set(id,{resolve,reject,timer});parent.postMessage({channel:'notemark.v2',hostCommand:command,id,...extra},'https://onenote.officeapps.live.com');
+ });
+}
+async function guarded(work,input=null){
+ const lease=await host('formula-begin');
+ if(typeof lease?.token!=='string')throw Error('扩展未提供有效的公式操作标识，正文未修改。');
+ const check=async()=>{if(input!==null&&el('tex').value!==input)throw Error('公式源码在处理期间变化，原内容保留。');await host('formula-check',{token:lease.token});};
+ try{return await work(check);}finally{await host('formula-end',{token:lease.token}).catch(()=>{});}
+}
+window.addEventListener('message',e=>{
+ if(e.origin!=='https://onenote.officeapps.live.com'||e.source!==parent||e.data?.channel!=='notemark.formula.host')return;
+ const p=hostRequests.get(e.data.id);if(!p)return;clearTimeout(p.timer);hostRequests.delete(e.data.id);e.data.ok?p.resolve(e.data.result):p.reject(Error(e.data.error));
+});
+function show(tex,point,writable=true,unavailable=false){target=point;el('tex').value=tex;el('apply').disabled=!writable;lastPreview=null;el('preview-image').hidden=true;container.open=true;say(writable?'已载入，可预览或应用。':unavailable?'图片尚未加载，请先在正文中显示该公式，再重新读取。':'图片已被编辑；已取回保存源码，禁用覆盖。可以复制源码另建公式。');}
+async function action(work){if(typeof ready!=='undefined'&&!ready)throw Error('OneNote 尚未就绪。');if(editing||typeof busy!=='undefined'&&busy)throw Error('正在处理，请稍后重试。');editing=true;if(typeof busy!=='undefined')busy=true;try{return await work();}finally{editing=false;if(typeof busy!=='undefined')busy=false;}}
+function click(id,work){el(id).onclick=()=>Promise.resolve().then(work).catch(e=>say((e.wrote?'写入已发出，请检查图片与原文；未自动重试。 ':'')+(e.message||String(e))));}
+click('source',()=>{
+ if(typeof bridgeFormula!=='undefined'&&!bridgeFormula)throw Error('请先加载支持公式的新版本 Chrome 扩展。');
+ if(request)throw Error('正在定位当前段落。');
+ const id=crypto.randomUUID();return new Promise((resolve,reject)=>{
+  const timer=setTimeout(()=>{request=null;reject(Error('扩展未响应，请先点击正文中的 $$ 公式段落。'));},12000);
+  request={id,resolve,reject,timer};parent.postMessage({channel:'notemark.v2',hostCommand:'formula-prepare',id},'https://onenote.officeapps.live.com');
+ });
+});
+let choices=[];
+click('list',()=>action(async()=>{choices=await O.scan();const select=el('choice');select.replaceChildren(new Option('选择已有公式…',''));choices.forEach((point,i)=>select.add(new Option((i+1)+'. '+point.tex.slice(0,55),String(i))));say('读取到 '+choices.length+' 个带源码的 NoteMark 公式。');}));
+el('choice').onchange=()=>{const point=choices[Number(el('choice').value)];if(el('choice').value===''||!point)return;action(async()=>{await host('formula-locate',{description:F.description(point.tex,point.sha256)}).catch(()=>{});const data=await O.load(point);show(data.tex,point,data.writable,data.unavailable);}).catch(e=>say(e.message));};
+click('preview',()=>action(async()=>{const source=F.tex(el('tex').value);lastPreview=await F.png(source);el('preview-image').src='data:image/png;base64,'+lastPreview.base64;el('preview-image').hidden=false;say('预览已生成，正文尚未修改。');}));
+click('apply',()=>action(async()=>{
+ if(typeof bridgeFormula!=='undefined'&&!bridgeFormula)throw Error('请先加载支持公式的新版本 Chrome 扩展。');
+ if(!target)throw Error('请先载入当前段落或已有公式。');
+ const input=el('tex').value,source=F.tex(input);
+ const png=lastPreview?.tex===source?lastPreview:await F.png(source);
+ if(el('tex').value!==input)throw Error('预览时源码发生变化，取消写入。');
+ const result=await guarded(check=>O.replace(target,png,check),input);target=null;el('apply').disabled=true;
+ say('公式已保存，源码随图片同步。点击公式后的空行继续输入；修改时请重新读取本页公式。');
+ return result;
+}));
+click('resume',()=>action(async()=>{await guarded(check=>O.resumePending(check));target=null;el('apply').disabled=true;say('上次公式插入已完成，没有重复插入图片。');}));
+click('copy',async()=>{await navigator.clipboard.writeText(F.markdown(el('tex').value));say('已复制公式 Markdown。');});
+window.addEventListener('message',async event=>{
+ if(event.origin!=='https://onenote.officeapps.live.com'||event.source!==parent||event.data?.channel!=='notemark.v2')return;
+ if(event.data.hostCommand)return;
+ if(request&&event.data.id===request.id&&'ok' in event.data){clearTimeout(request.timer);const p=request;request=null;event.data.ok?p.resolve():p.reject(Error(event.data.error));return;}
+ if(event.data.mode!=='formula-source'||typeof event.data.id!=='string')return;
+ try{
+  if(typeof ready!=='undefined'&&!ready)throw Error('OneNote 未就绪。');
+  const before=await snapshot(undefined,false,event.data.anchor);
+  const point={...before.location,...event.data.anchor,type:'RichText',text:before.text};
+  const data=await O.load(point);show(data.tex,point,data.writable,data.unavailable);
+  event.source.postMessage({channel:'notemark.v2',id:event.data.id,ok:true,result:{loaded:true}},event.origin);
+ }catch(error){say(error.message);event.source.postMessage({channel:'notemark.v2',id:event.data.id,ok:false,error:error.message,wrote:false},event.origin);}
+});
+})();

@@ -1,0 +1,13 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>NoteMark Web 0.2.43</title>
+<style>body{font:14px system-ui;margin:18px;color:#292333}h1{font-size:22px}button{padding:10px;margin:5px 0;width:100%;border:1px solid #b3a4c4;border-radius:7px;background:#f7f3fc}label{display:block;margin:12px 0}pre{font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere;background:#f3f0f5;padding:10px}small{color:#675e70}textarea{width:100%;box-sizing:border-box;height:64px}</style>
+<h1>NoteMark Web 0.2.43</h1><p><small>内置 Haru 样式 · 标题、正文、粗体与斜体</small></p><p id="status">正在连接 OneNote…</p>
+<p>Mac 用 ⌘,，Windows 用 Ctrl+, 可在 Markdown 与渲染结果间切换，不新增行。选中整行文字后也可用按钮转换。快捷键需要配套浏览器扩展，并保持本窗格打开。自动回车仍为实验功能，建议先在测试页试用。</p>
+<button id="convert" disabled>转换选中行</button><button id="generate" disabled>切回 Markdown</button><button id="inspect" disabled>检查当前行</button><button id="exportpage" disabled>导出当前页 Markdown（F8）</button><textarea id="exporttext" readonly hidden aria-label="当前页 Markdown"></textarea><button id="copyexport" disabled>复制导出结果</button><button id="downloadexport" disabled>下载 .md</button>
+<p id="connection">扩展未连接：回车、⌘, 和高亮不可用</p><small>切回时根据当前段落格式生成统一的 Markdown，保留正文里的最新修改。</small><label><input type="checkbox" id="bridge" checked>启用扩展快捷键（实验）</label>
+<label><input type="checkbox" id="autoenter" checked disabled>实验：在行末按回车时转换</label>
+<label><input type="checkbox" id="autofont" checked>普通正文输入自动使用 Glow Sans</label>
+<label><input type="checkbox" id="allpages" checked>允许在其他页面使用（记住选择）</label>
+<small>最近一次写入前的文字会暂存在当前浏览器，便于出错后手动取回。</small>
+<button id="backup">显示最近一次原文备份</button><textarea id="backuptext" readonly hidden aria-label="最近一次原文备份"></textarea>
+<details><summary>测试样例与诊断</summary><textarea readonly># 标题 **粗体** *斜体* ~~删除线~~ ==高亮==</textarea><pre id="log"></pre></details>
+<script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script><script src="core.js?v=0.2.43"></script><script src="taskpane.js?v=0.2.43"></script><script src="formula.js?v=0.2.43"></script><script src="formula-office.js?v=0.2.43"></script><script src="formula-pane.js?v=0.2.43"></script></html>
