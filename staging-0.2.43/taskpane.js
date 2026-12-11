@@ -23,6 +23,14 @@ $('allpages').onchange=()=>{try{localStorage.setItem(allPagesKey,String($('allpa
 const hostPending=new Map();
 function hostHighlight(text,ranges){const id=crypto.randomUUID();return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{hostPending.delete(id);reject(Error('高亮步骤未响应，原文备份已保留'));},5000);hostPending.set(id,{resolve,reject,timer});parent.postMessage({channel:'notemark.v2',hostCommand:'highlight',id,text,ranges},'https://onenote.officeapps.live.com');});}
 function hostRemoveList(text){const id=crypto.randomUUID();return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{hostPending.delete(id);reject(Error('清除原生列表编号超时，请检查当前行'));},5000);hostPending.set(id,{resolve,reject,timer});parent.postMessage({channel:'notemark.v2',hostCommand:'removeList',id,text},'https://onenote.officeapps.live.com');});}
+function checkBeforeWrite(transaction){
+ const id=crypto.randomUUID();
+ return new Promise((resolve,reject)=>{
+  const timer=setTimeout(()=>{hostPending.delete(id);reject(Error('未能核对编辑状态，已取消转换。'));},3000);
+  hostPending.set(id,{resolve,reject,timer});
+  parent.postMessage({channel:'notemark.v2',hostCommand:'convert-check',id,transaction},'https://onenote.officeapps.live.com');
+ });
+}
 function highlights(html){const doc=new DOMParser().parseFromString(html,'text/html'),ranges=[];let position=0;function walk(n,active=false){if(n.nodeType===3){if(active&&n.textContent)ranges.push({start:position,length:[...n.textContent].length,text:n.textContent});position+=[...n.textContent].length;return;}if(n.nodeType!==1)return;for(const child of n.childNodes)walk(child,active||(!n.getAttribute?.('data-notemark-decoration')&&!!n.style.backgroundColor));}walk(doc.body);return ranges;}
 function report(v){$('log').textContent=(JSON.stringify(v,null,2)+'\n'+$('log').textContent).slice(0,12000);}
 function status(s){$('status').textContent=s;}
@@ -102,8 +110,12 @@ async function snapshot(hint,includeHtml=true,anchor=null,afterWrite=false,captu
    }
    textLoaded=true;location=anchor;
   }else{
-   if(p.isNullObject){
-    p=ps.items[locateDomParagraph(dom,ps.items)];
+   const active=ps.items.find(item=>item.id===p.id);
+   const expected=typeof dom?.expected==='string'?C.stripEnd(dom.expected):null;
+   if(p.isNullObject||expected!==null&&(active?.type!=='RichText'||C.stripEnd(active.richText.text)!==expected)){
+    const candidate=ps.items[locateDomParagraph(dom,ps.items)];
+    if(expected!==null&&(candidate.type!=='RichText'||C.stripEnd(candidate.richText.text)!==expected))throw Error('编辑区和 OneNote 当前段落尚未同步，已取消转换。');
+    p=candidate;textLoaded=true;
    }
    const index=ps.items.findIndex(x=>x.id===p.id);if(index<0)throw Error('无法记录当前段落位置。');
    location={notebook:book.id,page:page.id,outline:outline.id,paragraph:p.id,index,count:ps.items.length,ids:ps.items.map(x=>x.id)};
@@ -128,7 +140,7 @@ async function snapshot(hint,includeHtml=true,anchor=null,afterWrite=false,captu
 });}
 const read=()=>new Promise((resolve,reject)=>Office.context.document.getSelectedDataAsync(Office.CoercionType.Text,r=>r.status===Office.AsyncResultStatus.Succeeded?resolve(r.value):reject(r.error)));
 const write=html=>new Promise((resolve,reject)=>Office.context.document.setSelectedDataAsync(html,{coercionType:Office.CoercionType.Html},r=>r.status===Office.AsyncResultStatus.Succeeded?resolve():reject(r.error)));
-async function run(mode,fromBridge=false,anchor=null){
+async function run(mode,fromBridge=false,anchor=null,transaction=null){
  if(!ready||busy)throw Error('正在处理，请稍后重试。');busy=true;controls.forEach(id=>$(id).disabled=true);
  const start=performance.now();let wrote=false;
  try{
@@ -170,6 +182,7 @@ async function run(mode,fromBridge=false,anchor=null){
   else{source=before.list&&!C.parse(raw).list?(before.list.type==='ol'?before.list.start+'. ':'- ')+raw:raw;rendered=C.renderHaru(source,before.list);if(!rendered.changed){status('当前行没有可转换的标记。');return {unchanged:true,text:raw};}html=rendered.html;ranges=highlights(html);if(ranges.length&&!fromBridge)throw Error('高亮需要配套网页扩展；本次未修改正文。');}
   if(restoring&&before.list&&!fromBridge)throw Error('请用 ⌘, 或重新生成按钮还原列表项。');
   if(await read()!==selected)throw Error('选区已变化，已取消。');
+  if(transaction)await checkBeforeWrite(transaction);
   // Keep one pre-write recovery snapshot, separate from Markdown conversion.
   localStorage.setItem('notemark.pending.v1',JSON.stringify({source:raw,at:Date.now()}));
   // Do not retry writes: a delayed successful write must never be duplicated.
@@ -183,12 +196,13 @@ async function run(mode,fromBridge=false,anchor=null){
  }catch(e){e.wrote=wrote;status(e.message||String(e));report({error:e.message||String(e),code:e.code,location:e.debugInfo?.errorLocation,wrote});throw e;}
  finally{busy=false;controls.forEach(id=>$(id).disabled=!ready);}
 }
-async function continueList(anchor){
+async function continueList(anchor,transaction=null){
  if(!ready||busy)throw Error('正在处理，请稍后重试。');
  const prefix=anchor?.next;if(typeof prefix!=='string'||! /^(?:\d{1,9}\.|-)\u00a0$/.test(prefix))throw Error('无效的列表续项。');
  busy=true;
  try{
   const before=await snapshot('',false,anchor);if(before.text.trim()||C.stripEnd(await read()).trim())throw Error('下一行已有输入，取消自动续项。');
+  if(transaction)await checkBeforeWrite(transaction);
   await write('<p><span style="font-family:Glow Sans;font-size:12.5pt">'+C.esc(prefix)+'</span></p>');
   const after=await snapshot(prefix,false,anchor,true);if(after.text!==prefix)throw Error('续项文字核对失败，请检查下一行。');
   return {text:prefix};
@@ -234,7 +248,7 @@ async function readPageMarkdown(){
   }
   if(blocks.some(item=>item.binary))await ctx.sync();
   for(const item of blocks)if(item.formula&&item.binary){
-   try{if(await formulas.imageDigest(item.binary.value)===item.formula.sha256){item.type='Formula';item.source=formulas.markdown(item.formula.tex);}}catch{}
+   try{if(await formulas.imageDigest(item.binary.value)===item.formula.sha256){item.type='Formula';item.source=item.formula.source??formulas.markdown(item.formula.tex);}}catch{}
   }
   return C.pageMarkdown(page.title,blocks,item=>{
    const paragraph=item.paragraph;
@@ -296,7 +310,8 @@ window.addEventListener('message',async e=>{
  if(e.data.mode==='ping'){lastBridge=Date.now();bridgeTypingFont=e.data.bridgeTypingFont===true;bridgeFormula=e.data.bridgeFormula===true;updateBridge();}
  if(e.data.mode!=='ping'&&!$('bridge').checked)return;
  const {id,mode}=e.data;if(typeof id!=='string'||!['convert','restore','toggle','generate','ping','anchor','continue','export-page'].includes(mode))return;
- try{const result=mode==='ping'?{ready:await bridgeReady(),autoEnter:$('autoenter').checked,pageExport:true,autoBodyFont:$('autofont').checked,shortcutsEnabled:$('bridge').checked}:mode==='export-page'?await prepareExport():mode==='anchor'?await snapshot(undefined,false,null,false,true,e.data.anchor):mode==='continue'?await continueList(e.data.anchor):await run(mode,true,e.data.anchor);e.source.postMessage({channel:'notemark.v2',id,ok:true,result},e.origin);}
+ const transaction=e.data.guardedWrites===true?id:null;
+ try{const result=mode==='ping'?{ready:await bridgeReady(),autoEnter:$('autoenter').checked,pageExport:true,autoBodyFont:$('autofont').checked,shortcutsEnabled:$('bridge').checked,formulaToggle:typeof NoteMarkFormulaPane!=='undefined'}:mode==='export-page'?await prepareExport():mode==='anchor'?await snapshot(undefined,false,null,false,true,e.data.anchor):mode==='continue'?await continueList(e.data.anchor,transaction):await run(mode,true,e.data.anchor,transaction);e.source.postMessage({channel:'notemark.v2',id,ok:true,result},e.origin);}
  catch(err){e.source.postMessage({channel:'notemark.v2',id,ok:false,error:err.message||String(err),wrote:err.wrote},e.origin);}
 });
 if(typeof Office==='undefined')status('Office.js 未加载。');

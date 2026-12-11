@@ -11,16 +11,25 @@ function tex(value){
  return source;
 }
 function markdown(value){return '$$\n'+tex(value)+'\n$$';}
-function description(source,digest){
+function description(source,digest,original,id){
  if(!/^[a-f0-9]{64}$/.test(digest))throw Error('公式图片校验码无效。');
- return prefix+JSON.stringify({tex:tex(source),sha256:digest});
+ const data={tex:tex(source),sha256:digest};
+ if(original!==undefined||id!==undefined){
+  if(typeof original!=='string'||!/^\s*\$\$[^\r\n]+\$\$\s*$/.test(original)||/[\r\n]/.test(original)||tex(original)!==data.tex||typeof id!=='string'||!/^[a-f0-9-]{36}$/.test(id))throw Error('公式原文记录无效。');
+  data.source=original;data.id=id;
+ }
+ const result=prefix+JSON.stringify(data);
+ if(result.length>26000)throw Error('公式说明过长。');
+ return result;
 }
 function fromDescription(value){
  if(typeof value!=='string'||!value.startsWith(prefix))return null;
  if(value.length>26000)throw Error('公式说明过长。');
  let data;try{data=JSON.parse(value.slice(prefix.length));}catch{throw Error('公式源码记录损坏，未修改图片。');}
- if(!data||Object.keys(data).sort().join(',')!=='sha256,tex'||!/^[a-f0-9]{64}$/.test(data.sha256))throw Error('公式源码记录无效，未修改图片。');
- return {tex:tex(data.tex),sha256:data.sha256};
+ const fields=data&&Object.keys(data).sort().join(',');
+ if(fields!=='sha256,tex'&&fields!=='id,sha256,source,tex')throw Error('公式源码记录无效，未修改图片。');
+ description(data.tex,data.sha256,data.source,data.id);
+ return {...data,tex:tex(data.tex)};
 }
 async function imageDigest(value){
  if(typeof value!=='string'||value.length>6000000)throw Error('公式图片过大，未修改。');

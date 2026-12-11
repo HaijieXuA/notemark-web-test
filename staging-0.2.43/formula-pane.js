@@ -2,7 +2,7 @@
 'use strict';
 const F=NoteMarkFormula,O=NoteMarkFormulaOffice;
 let target=null,editing=false,lastPreview=null,request=null;
-const container=document.createElement('details');container.id='formula-panel';container.innerHTML='<summary>独立 LaTeX 公式（首期）</summary><p>在正文独立段落输入 $$ LaTeX $$，点击“载入当前段落”。公式将保存为图片，源码随图片同步。已有公式可从列表载入并修改。</p><button id="formula-source">载入当前段落</button><button id="formula-list">读取本页公式</button><select id="formula-choice" aria-label="本页公式"><option value="">选择已有公式…</option></select><textarea id="formula-tex" aria-label="LaTeX 公式源码" placeholder="\\frac{a}{b}"></textarea><button id="formula-preview">预览公式</button><img id="formula-preview-image" alt="公式预览" hidden style="max-width:100%"><button id="formula-apply" disabled>应用到已载入的位置</button><button id="formula-resume">完成上次尚未就绪的公式插入</button><button id="formula-copy">复制 LaTeX Markdown</button><p id="formula-status">尚未载入公式位置。首期不处理行内公式和嵌套内容。</p>';
+const container=document.createElement('details');container.id='formula-panel';container.innerHTML='<summary>独立 LaTeX 公式</summary><p>在独立段落输入 $$ LaTeX $$ 后按 ⌘,（Windows 为 Ctrl+,）生成公式。点击公式后再按一次即可恢复源码。源码随公式图片同步。</p><button id="formula-source">载入当前段落</button><button id="formula-list">读取本页公式</button><select id="formula-choice" aria-label="本页公式"><option value="">选择已有公式…</option></select><textarea id="formula-tex" aria-label="LaTeX 公式源码" placeholder="\\frac{a}{b}"></textarea><button id="formula-preview">预览公式</button><img id="formula-preview-image" alt="公式预览" hidden style="max-width:100%"><button id="formula-apply" disabled>应用到已载入的位置</button><button id="formula-resume">核对当前笔记块的上次公式插入</button><button id="formula-copy">复制 LaTeX Markdown</button><p id="formula-status"></p>';
 document.getElementById('convert').before(container);
 const el=id=>document.getElementById('formula-'+id),say=text=>el('status').textContent=text;
 const hostRequests=new Map();
@@ -42,7 +42,7 @@ click('source',()=>{
 });
 let choices=[];
 click('list',()=>action(async()=>{choices=await O.scan();const select=el('choice');select.replaceChildren(new Option('选择已有公式…',''));choices.forEach((point,i)=>select.add(new Option((i+1)+'. '+point.tex.slice(0,55),String(i))));say('读取到 '+choices.length+' 个带源码的 NoteMark 公式。');}));
-el('choice').onchange=()=>{const point=choices[Number(el('choice').value)];if(el('choice').value===''||!point)return;action(async()=>{await host('formula-locate',{description:F.description(point.tex,point.sha256)}).catch(()=>{});const data=await O.load(point);show(data.tex,point,data.writable,data.unavailable);}).catch(e=>say(e.message));};
+el('choice').onchange=()=>{const point=choices[Number(el('choice').value)];if(el('choice').value===''||!point)return;action(async()=>{await host('formula-locate',{description:point.description}).catch(()=>{});const data=await O.load(point);show(data.tex,point,data.writable,data.unavailable);}).catch(e=>say(e.message));};
 async function preview(){
  const input=el('tex').value,current=target;
  const png=await F.png(input);
@@ -65,17 +65,39 @@ click('apply',()=>action(async()=>{
 }));
 click('resume',()=>action(async()=>{const result=await guarded(check=>O.resumePending(check));target=null;el('apply').disabled=true;say(result.undone?'已核对撤销后的原内容。可以重新载入公式。':'上次公式插入已完成，没有重复插入图片。');}));
 click('copy',async()=>{await navigator.clipboard.writeText(F.markdown(el('tex').value));say('已复制公式 Markdown。');});
+async function toggleFormula(anchor){
+ if(typeof anchor?.token!=='string')throw Error('请先重新加载新版 NoteMark 扩展。');
+ const check=()=>host('formula-check',{token:anchor.token});
+ await check();
+ if(anchor.description)return O.restore(anchor.description,check);
+ const before=await snapshot(undefined,false,anchor.location);
+ if(before.list||before.visualList)throw Error('请把公式写在列表外的独立段落中。');
+ if(before.text!==anchor.source)throw Error('当前公式源码已变化，取消转换。');
+ const point={...before.location,type:'RichText',text:before.text};
+ const png=await F.png(before.text);
+ await check();
+ return O.replace(point,{...png,source:before.text,id:crypto.randomUUID()},check);
+}
 window.addEventListener('message',async event=>{
  if(event.origin!=='https://onenote.officeapps.live.com'||event.source!==parent||event.data?.channel!=='notemark.v2')return;
  if(event.data.hostCommand)return;
  if(request&&event.data.id===request.id&&'ok' in event.data){clearTimeout(request.timer);const p=request;request=null;event.data.ok?p.resolve():p.reject(Error(event.data.error));return;}
- if(event.data.mode!=='formula-source'||typeof event.data.id!=='string')return;
+ const {mode,id,anchor}=event.data;
+ if(typeof id!=='string'||!['formula-source','formula-toggle'].includes(mode)||!document.getElementById('bridge').checked)return;
  try{
   if(typeof ready!=='undefined'&&!ready)throw Error('OneNote 未就绪。');
-  const before=await snapshot(undefined,false,event.data.anchor);
-  if(before.list||before.visualList)throw Error('请将公式放在列表外的独立段落。');
-  await prepare({...before.location,type:'RichText',text:before.text});
-  event.source.postMessage({channel:'notemark.v2',id:event.data.id,ok:true,result:{loaded:true}},event.origin);
- }catch(error){say(error.message);event.source.postMessage({channel:'notemark.v2',id:event.data.id,ok:false,error:error.message,wrote:false},event.origin);}
+  const result=await action(async()=>{
+   if(mode==='formula-toggle'){
+    const result=await toggleFormula(anchor);
+    say(anchor.description?'已还原 LaTeX 源码。':'公式已写入正文。点击公式后可按快捷键恢复源码。');
+    return result;
+   }
+   const before=await snapshot(undefined,false,anchor);
+   if(before.list||before.visualList)throw Error('请将公式放在列表外的独立段落。');
+   await prepare({...before.location,type:'RichText',text:before.text});
+   return {loaded:true};
+  });
+  event.source.postMessage({channel:'notemark.v2',id,ok:true,result},event.origin);
+ }catch(error){say(error.message);event.source.postMessage({channel:'notemark.v2',id,ok:false,error:error.message,wrote:error.wrote??false},event.origin);}
 });
 })();
