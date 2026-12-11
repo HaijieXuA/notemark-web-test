@@ -50,7 +50,9 @@ async function inserted(point,original,png,guard=async()=>{}){return OneNote.run
  const o=state.outlines.find(o=>o.id===point.outline),rows=o?.paragraphs.items;
  if(!rows||rows.filter(q=>point.ids.includes(q.id)).map(q=>q.id).join('|')!==point.ids.join('|'))throw Error('原段落已移动；原内容保留。');
  const p=rows.find(q=>q.id===point.paragraph),images=rows.filter(q=>!point.ids.includes(q.id)&&q.type==='Image');
- if(!p||p.type!==point.type||images.length!==1)throw Error('不能唯一定位新公式图片；原内容保留。');
+ if(!p||p.type!==point.type)throw Error('公式目标已变化，原内容保留。');
+ if(!images.length&&rows.length===point.ids.length)return null;
+ if(images.length!==1)throw Error('不能唯一定位新公式图片；原内容保留。');
  const candidate=images[0],start=rows.indexOf(candidate),end=rows.indexOf(p);
  const extras=rows.filter(q=>!point.ids.includes(q.id)&&q!==candidate);
  if(start>=end||extras.some(q=>q.type!=='RichText'||rows.indexOf(q)<=start||rows.indexOf(q)>=end))throw Error('新公式周围结构发生变化；原内容保留。');
@@ -67,6 +69,8 @@ async function inserted(point,original,png,guard=async()=>{}){return OneNote.run
  return {paragraph:candidate.id,image:candidate.image.id,ids:rows.map(q=>q.id),extras:extras.map(q=>q.id),description:saved};
 });}
 async function replace(point,png,guard=async()=>{}){
+ const pending=readPending();
+ if(pending?.point)throw Error('还有上次的公式插入待核对。请先点“完成上次尚未就绪的公式插入”，避免重复插图。');
  const original=await load(point);
  if(!original.writable)throw Error('公式图片已被编辑，不能用保存的源码覆盖；可以复制源码另建公式。');
  if(typeof png.base64!=='string'||png.base64.length>4000000||![png.width,png.height].every(n=>Number.isFinite(n)&&n>0&&n<=1000))throw Error('公式图片或尺寸无效。');
@@ -83,19 +87,26 @@ async function replace(point,png,guard=async()=>{}){
     if(!current||current.tex!==original.tex||current.sha256!==original.sha256||await F.imageDigest(binary.value)!==original.sha256)throw Error('公式在预览期间已被编辑，未替换。');
    }
    await guard();
+   if(readPending()?.point)throw Error('已有公式插入待核对，已取消此次插图。');
    localStorage.setItem('notemark.formula.pending.v1',JSON.stringify({tex:png.tex,expectedSha256,previous:original.tex,point,at:Date.now()}));
    // Office image layout uses points; the PNG preview dimensions use CSS pixels.
    wrote=true;p.insertImageAsSibling('Before',png.base64,png.width*.75,png.height*.75);await ctx.sync();
   });
-  let saved=null;
-  const deadline=Date.now()+25000;
-  for(let i=0;i<125&&!saved&&Date.now()<deadline;i++){
-   if(i)await new Promise(resolve=>setTimeout(resolve,200));
-   await guard();saved=await inserted(point,original,png,guard);
-  }
+  const saved=await waitForImage(point,original,png,guard);
   if(!saved)throw Error('公式图片尚未就绪；原文保留，未重复插入。');
   return await finish(point,original,png,saved,guard);
  }catch(error){error.wrote=wrote;throw error;}
+}
+async function waitForImage(point,original,png,guard,timeout=25000){
+ const deadline=Date.now()+timeout;
+ const attempts=Math.ceil(timeout/200);
+ for(let i=0;i<attempts&&Date.now()<deadline;i++){
+  if(i)await new Promise(resolve=>setTimeout(resolve,200));
+  await guard();
+  const saved=await inserted(point,original,png,guard);
+  if(saved)return saved;
+ }
+ return null;
 }
 async function finish(point,original,png,saved,guard=async()=>{}){
  await OneNote.run(async ctx=>{
@@ -122,15 +133,30 @@ async function finish(point,original,png,saved,guard=async()=>{}){
  try{localStorage.removeItem('notemark.formula.pending.v1');}catch{}
  return {image:saved.image,tex:png.tex,description:saved.description};
 }
+function readPending(){
+ try{return JSON.parse(localStorage.getItem('notemark.formula.pending.v1')||'null');}
+ catch{throw Error('无法读取待完成的公式记录。');}
+}
 async function resumePending(guard=async()=>{}){
- let pending;try{pending=JSON.parse(localStorage.getItem('notemark.formula.pending.v1')||'null');}catch{throw Error('无法读取待完成的公式记录。');}
+ const pending=readPending();
  if(!pending?.point||typeof pending.tex!=='string')throw Error('没有待完成的公式插入。');
  if(!/^[a-f0-9]{64}$/.test(pending.expectedSha256||''))throw Error('旧记录缺少公式图片指纹；保留原文，请重新载入源码，不能猜测图片归属。');
  const point=pending.point,original={tex:pending.previous,sha256:point.sha256},png={tex:F.tex(pending.tex),expectedSha256:pending.expectedSha256};
  // This only locates and finalizes the single existing insertion. Never insert
  // another image, even if the previous write timed out or the page was refreshed.
- const saved=await inserted(point,original,png,guard);
- if(!saved)throw Error('上次图片仍未就绪，原内容保留。');
+ const saved=await waitForImage(point,original,png,guard,8000);
+ if(!saved){
+  // After the host undo, the original IDs, order and contents must be back.
+  // A surviving placeholder keeps the record so Apply cannot insert a duplicate.
+  const restored=await load(point).catch(()=>null);
+  if(restored?.writable&&restored.tex===pending.previous){
+   await guard();
+   if(localStorage.getItem('notemark.formula.pending.v1')!==JSON.stringify(pending))throw Error('待完成的公式记录已变化，请重新核对。');
+   localStorage.removeItem('notemark.formula.pending.v1');
+   return {undone:true};
+  }
+  throw Error('上次图片仍未就绪，原内容保留。若一直卡住，可在 OneNote 撤销插图后再点此按钮核对。');
+ }
  try{return await finish(point,original,png,saved,guard);}catch(e){e.wrote=true;throw e;}
 }
 root.NoteMarkFormulaOffice={scan,load,replace,resumePending};

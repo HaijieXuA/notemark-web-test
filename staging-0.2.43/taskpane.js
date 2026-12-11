@@ -138,6 +138,16 @@ async function run(mode,fromBridge=false,anchor=null){
   const readMs=performance.now()-start;
   const raw=C.stripEnd(selected);
   if(!raw||raw!==before.text)throw Error('请完整选中当前段落，避免覆盖部分文字。');
+  if((mode==='convert'||mode==='toggle')&&/^\s*\$\$/.test(raw)){
+   if(typeof NoteMarkFormulaPane==='undefined')throw Error('公式面板未加载，请重新打开加载项。');
+   const target=anchor?before:await snapshot(selectedRequest,false,null,false,true);
+   if(target.notebook!==before.notebook||target.page!==before.page||target.paragraph!==before.paragraph||target.text!==raw)throw Error('公式段落已变化，请重新定位。');
+   if(target.list||target.visualList)throw Error('请将公式放在列表外的独立段落。');
+   await NoteMarkFormulaPane.prepare({...target.location,type:'RichText',text:raw});
+   const notice='已载入独立公式。预览后可在公式面板应用。';
+   status(notice);
+   return {text:raw,formulaPrepared:true,notice};
+  }
   let html,source,toggleSource=null,ranges=[],rendered;
   if(mode==='toggle'){
    toggleSource=C.fromHtml(before.html,before.list,before.visualList,{onlyIfFormatted:true,displayHighlight:anchor?.displayHighlight});

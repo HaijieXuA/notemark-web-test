@@ -3,7 +3,7 @@
 const F=NoteMarkFormula,O=NoteMarkFormulaOffice;
 let target=null,editing=false,lastPreview=null,request=null;
 const container=document.createElement('details');container.id='formula-panel';container.innerHTML='<summary>独立 LaTeX 公式（首期）</summary><p>在正文独立段落输入 $$ LaTeX $$，点击“载入当前段落”。公式将保存为图片，源码随图片同步。已有公式可从列表载入并修改。</p><button id="formula-source">载入当前段落</button><button id="formula-list">读取本页公式</button><select id="formula-choice" aria-label="本页公式"><option value="">选择已有公式…</option></select><textarea id="formula-tex" aria-label="LaTeX 公式源码" placeholder="\\frac{a}{b}"></textarea><button id="formula-preview">预览公式</button><img id="formula-preview-image" alt="公式预览" hidden style="max-width:100%"><button id="formula-apply" disabled>应用到已载入的位置</button><button id="formula-resume">完成上次尚未就绪的公式插入</button><button id="formula-copy">复制 LaTeX Markdown</button><p id="formula-status">尚未载入公式位置。首期不处理行内公式和嵌套内容。</p>';
-document.body.append(container);
+document.getElementById('convert').before(container);
 const el=id=>document.getElementById('formula-'+id),say=text=>el('status').textContent=text;
 const hostRequests=new Map();
 function host(command,extra={}){
@@ -23,6 +23,13 @@ window.addEventListener('message',e=>{
  const p=hostRequests.get(e.data.id);if(!p)return;clearTimeout(p.timer);hostRequests.delete(e.data.id);e.data.ok?p.resolve(e.data.result):p.reject(Error(e.data.error));
 });
 function show(tex,point,writable=true,unavailable=false){target=point;el('tex').value=tex;el('apply').disabled=!writable;lastPreview=null;el('preview-image').hidden=true;container.open=true;say(writable?'已载入，可预览或应用。':unavailable?'图片尚未加载，请先在正文中显示该公式，再重新读取。':'图片已被编辑；已取回保存源码，禁用覆盖。可以复制源码另建公式。');}
+async function prepare(point){
+ const data=await O.load(point);
+ show(data.tex,point,data.writable,data.unavailable);
+ say('已载入公式，正在生成预览…');
+ preview().catch(error=>{if(target===point&&el('tex').value===data.tex)say(error.message);});
+}
+window.NoteMarkFormulaPane={prepare};
 async function action(work){if(typeof ready!=='undefined'&&!ready)throw Error('OneNote 尚未就绪。');if(editing||typeof busy!=='undefined'&&busy)throw Error('正在处理，请稍后重试。');editing=true;if(typeof busy!=='undefined')busy=true;try{return await work();}finally{editing=false;if(typeof busy!=='undefined')busy=false;}}
 function click(id,work){el(id).onclick=()=>Promise.resolve().then(work).catch(e=>say((e.wrote?'写入已发出，请检查图片与原文；未自动重试。 ':'')+(e.message||String(e))));}
 click('source',()=>{
@@ -36,7 +43,16 @@ click('source',()=>{
 let choices=[];
 click('list',()=>action(async()=>{choices=await O.scan();const select=el('choice');select.replaceChildren(new Option('选择已有公式…',''));choices.forEach((point,i)=>select.add(new Option((i+1)+'. '+point.tex.slice(0,55),String(i))));say('读取到 '+choices.length+' 个带源码的 NoteMark 公式。');}));
 el('choice').onchange=()=>{const point=choices[Number(el('choice').value)];if(el('choice').value===''||!point)return;action(async()=>{await host('formula-locate',{description:F.description(point.tex,point.sha256)}).catch(()=>{});const data=await O.load(point);show(data.tex,point,data.writable,data.unavailable);}).catch(e=>say(e.message));};
-click('preview',()=>action(async()=>{const source=F.tex(el('tex').value);lastPreview=await F.png(source);el('preview-image').src='data:image/png;base64,'+lastPreview.base64;el('preview-image').hidden=false;say('预览已生成，正文尚未修改。');}));
+async function preview(){
+ const input=el('tex').value,current=target;
+ const png=await F.png(input);
+ if(target!==current||el('tex').value!==input)return;
+ lastPreview=png;
+ el('preview-image').src='data:image/png;base64,'+png.base64;
+ el('preview-image').hidden=false;
+ say('预览已生成。点击“应用到已载入的位置”保存。');
+}
+click('preview',()=>action(preview));
 click('apply',()=>action(async()=>{
  if(typeof bridgeFormula!=='undefined'&&!bridgeFormula)throw Error('请先加载支持公式的新版本 Chrome 扩展。');
  if(!target)throw Error('请先载入当前段落或已有公式。');
@@ -47,7 +63,7 @@ click('apply',()=>action(async()=>{
  say('公式已保存，源码随图片同步。点击公式后的空行继续输入；修改时请重新读取本页公式。');
  return result;
 }));
-click('resume',()=>action(async()=>{await guarded(check=>O.resumePending(check));target=null;el('apply').disabled=true;say('上次公式插入已完成，没有重复插入图片。');}));
+click('resume',()=>action(async()=>{const result=await guarded(check=>O.resumePending(check));target=null;el('apply').disabled=true;say(result.undone?'已核对撤销后的原内容。可以重新载入公式。':'上次公式插入已完成，没有重复插入图片。');}));
 click('copy',async()=>{await navigator.clipboard.writeText(F.markdown(el('tex').value));say('已复制公式 Markdown。');});
 window.addEventListener('message',async event=>{
  if(event.origin!=='https://onenote.officeapps.live.com'||event.source!==parent||event.data?.channel!=='notemark.v2')return;
@@ -57,8 +73,8 @@ window.addEventListener('message',async event=>{
  try{
   if(typeof ready!=='undefined'&&!ready)throw Error('OneNote 未就绪。');
   const before=await snapshot(undefined,false,event.data.anchor);
-  const point={...before.location,...event.data.anchor,type:'RichText',text:before.text};
-  const data=await O.load(point);show(data.tex,point,data.writable,data.unavailable);
+  if(before.list||before.visualList)throw Error('请将公式放在列表外的独立段落。');
+  await prepare({...before.location,type:'RichText',text:before.text});
   event.source.postMessage({channel:'notemark.v2',id:event.data.id,ok:true,result:{loaded:true}},event.origin);
  }catch(error){say(error.message);event.source.postMessage({channel:'notemark.v2',id:event.data.id,ok:false,error:error.message,wrote:false},event.origin);}
 });
