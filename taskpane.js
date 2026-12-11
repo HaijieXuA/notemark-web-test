@@ -57,6 +57,13 @@ function locateDomParagraph(dom,items){
  }
  if(candidates.length!==1)return fail();return candidates[0];
 }
+async function loadParagraphTexts(paragraphs,ctx){
+ paragraphs.load('items/id,items/type');await ctx.sync();
+ const rich=paragraphs.items.filter(p=>p.type==='RichText');
+ for(const p of rich)p.richText.load('text');
+ if(rich.length)await ctx.sync();
+ return paragraphs;
+}
 async function snapshot(hint,includeHtml=true,anchor=null,afterWrite=false,capture=false,dom=null){return OneNote.run(async ctx=>{
  const app=ctx.application,book=app.getActiveNotebook(),page=app.getActivePage();
  let p=anchor?null:app.getActiveParagraph(),textLoaded=false,location;
@@ -64,7 +71,7 @@ async function snapshot(hint,includeHtml=true,anchor=null,afterWrite=false,captu
  book.load('id');page.load('id,title');if(p)p.load('id,type');await ctx.sync();
  if(!$('allpages').checked&&page.title.trim()!=='NoteMark Web Test')throw Error('已限制为测试页；请开启“允许在其他页面使用”。');
  if(anchor||capture){
-  outline.load('id');const ps=outline.paragraphs;ps.load('items/id,items/type,items/richText/text');await ctx.sync();
+  outline.load('id');const ps=outline.paragraphs;await loadParagraphTexts(ps,ctx);
   if(anchor){
    if(book.id!==anchor.notebook||page.id!==anchor.page||outline.id!==anchor.outline)throw Error('当前笔记块已变化，已停止定位。');
    const extra=afterWrite&&ps.items.length===anchor.count+1&&ps.items[anchor.index+1]?.type==='RichText'&&C.stripEnd(ps.items[anchor.index+1].richText.text).trim()==='';
@@ -73,6 +80,7 @@ async function snapshot(hint,includeHtml=true,anchor=null,afterWrite=false,captu
    if(!afterWrite&&anchor.ids&&ps.items.some((x,i)=>i!==anchor.index&&x.id!==anchor.ids[i]))throw Error('相邻段落已变化，已停止定位。');
    p=afterWrite?ps.items[anchor.index]:ps.items.find(x=>x.id===anchor.paragraph);
    if(!p||(!afterWrite&&ps.items[anchor.index]?.id!==p.id))throw Error('原段落已移动，已取消。');
+   if(p.type!=='RichText')throw Error('当前段落不是文字，已取消转换。');
    if(extra){
     const blank=ps.items[anchor.index+1];
     if(anchor.ids.includes(blank.id)||C.stripEnd(p.richText.text)!==hint)throw Error('新增空段落核对失败，已停止清理。');
@@ -97,7 +105,7 @@ async function snapshot(hint,includeHtml=true,anchor=null,afterWrite=false,captu
  if(p.isNullObject){
   const selected=C.stripEnd(await (hint??read()));
   const ps=app.getActiveOutline().paragraphs;
-  ps.load('items/id,items/type,items/richText/text');await ctx.sync();
+  await loadParagraphTexts(ps,ctx);
   const matches=ps.items.filter(x=>x.type==='RichText'&&C.stripEnd(x.richText.text)===selected);
   if(matches.length!==1)throw Error('不能唯一定位当前段落，请将光标放在一行文字中重试。');
   p=matches[0];textLoaded=true;
@@ -154,7 +162,7 @@ async function run(mode,fromBridge=false,anchor=null){
   const after=await snapshot(expected,false,anchor,true);
   if(after.text!==expected)throw Error('接口已返回，但正文未通过核对。请检查正文；未自动重试。');
   const result={list:restoring?null:rendered.list,mode,generated:restoring,text:expected,readMs,writeMs,verifyMs:performance.now()-tw-writeMs,totalMs:performance.now()-start,paragraph:after.paragraph};report(result);status((restoring?'已根据当前格式生成 Markdown。':'已完成。')+' 耗时 '+Math.round(result.totalMs)+' ms。');return result;
- }catch(e){e.wrote=wrote;status(e.message||String(e));report({error:e.message||String(e),code:e.code});throw e;}
+ }catch(e){e.wrote=wrote;status(e.message||String(e));report({error:e.message||String(e),code:e.code,location:e.debugInfo?.errorLocation,wrote});throw e;}
  finally{busy=false;controls.forEach(id=>$(id).disabled=!ready);}
 }
 async function continueList(anchor){
