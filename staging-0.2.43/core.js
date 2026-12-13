@@ -75,7 +75,8 @@ function renderHaru(source,nativeList=null){
  const parsed=parse(source);if(!parsed.list&&nativeList){if(parsed.heading)throw Error('请先退出列表再转换标题。');parsed.list=nativeList;parsed.changed=true;}const sizes={1:22.5,2:18.75,3:15,4:13.5,5:12,6:10.5};
  let html=parsed.html.replace(/<strong>/g,'<strong style="color:#5b32b4">').replace(/<em>/g,'<em style="color:#4169e1;text-decoration:underline">');
  const heading=parsed.heading,tag=heading?'h'+heading:'p';
- const font=heading?"Roboto Slab":"Glow Sans";
+ const bodyFont="Glow Sans SC Normal";
+ const font=heading?"Roboto Slab":bodyFont;
  const styles=['font-family:'+font,'color:'+(heading===1?'#461289':'#0c0c0c')];
  if(!heading||sizes[heading])styles.push('font-size:'+(heading?sizes[heading]:12)+'pt');
  if(heading)styles.push('font-weight:bold','font-style:normal');
@@ -95,7 +96,7 @@ function renderHaru(source,nativeList=null){
   const {type,start}=parsed.list;
   if(!['ol','ul'].includes(type)||!Number.isInteger(start)||start<0||start>999999998)throw Error('列表编号无效。');
   prefix=(type==='ol'?start+'.':'•')+'\u00a0\u00a0 ';
-  const marker='<span data-notemark-list="'+type+'" style="font-family:Glow Sans;font-size:11pt;color:#6602e8">'+prefix+'</span>';
+  const marker='<span data-notemark-list="'+type+'" style="font-family:'+bodyFont+';font-size:11pt;color:#6602e8">'+prefix+'</span>';
   html=html.replace('font-size:12pt','font-size:12.5pt;line-height:17.25pt').replace('<p>','<p style="margin-left:21.75pt;text-indent:-17.25pt;margin-top:0;margin-bottom:5.25pt">'+marker);
  }
 

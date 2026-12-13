@@ -203,10 +203,11 @@ async function continueList(anchor,transaction=null){
  try{
   const before=await snapshot('',false,anchor);if(before.text.trim()||C.stripEnd(await read()).trim())throw Error('下一行已有输入，取消自动续项。');
   if(transaction)await checkBeforeWrite(transaction);
-  await write('<p><span style="font-family:Glow Sans;font-size:12.5pt">'+C.esc(prefix)+'</span></p>');
+  await write('<p><span style="font-family:Glow Sans SC Normal;font-size:12.5pt">'+C.esc(prefix)+'</span></p>');
   const after=await snapshot(prefix,false,anchor,true);if(after.text!==prefix)throw Error('续项文字核对失败，请检查下一行。');
   return {text:prefix};
- }finally{busy=false;}
+ }catch(error){report({mode:'continue',error:error.message||String(error)});throw error;}
+ finally{busy=false;}
 }
 function generateCurrent(){
  if(!$('bridge').checked||Date.now()-lastBridge>=4000)return run('generate');
