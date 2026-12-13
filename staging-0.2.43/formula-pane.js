@@ -55,15 +55,16 @@ async function preview(){
 click('preview',()=>action(preview));
 click('apply',()=>action(async()=>{
  if(typeof bridgeFormula!=='undefined'&&!bridgeFormula)throw Error('请先加载支持公式的新版本 Chrome 扩展。');
- if(!target)throw Error('请先载入当前段落或已有公式。');
+ const point=target;
+ if(!point)throw Error('请先载入当前段落或已有公式。');
  const input=el('tex').value,source=F.tex(input);
  const png=lastPreview?.tex===source?lastPreview:await F.png(source);
- if(el('tex').value!==input)throw Error('预览时源码发生变化，取消写入。');
- const result=await guarded(check=>O.replace(target,png,check),input);target=null;el('apply').disabled=true;
+ if(target!==point||el('tex').value!==input)throw Error('预览时公式位置或源码发生变化，取消写入。');
+ const result=await guarded(check=>O.replace(point,png,check),input);target=null;el('apply').disabled=true;
  say('公式已保存，源码随图片同步。点击公式后的空行继续输入；修改时请重新读取本页公式。');
  return result;
 }));
-click('resume',()=>action(async()=>{const result=await guarded(check=>O.resumePending(check));target=null;el('apply').disabled=true;say(result.undone?'已核对撤销后的原内容。可以重新载入公式。':'上次公式插入已完成，没有重复插入图片。');}));
+click('resume',()=>action(async()=>{const result=await guarded(check=>O.resumePending(check));target=null;el('apply').disabled=true;say(result.undone?'已核对撤销后的原内容。可以重新载入公式。':result.text?'已核对公式还原后的 LaTeX 源码。':'已核对上次插入的公式图片。');}));
 click('copy',async()=>{await navigator.clipboard.writeText(F.markdown(el('tex').value));say('已复制公式 Markdown。');});
 async function toggleFormula(anchor){
  if(typeof anchor?.token!=='string')throw Error('请先重新加载新版 NoteMark 扩展。');
@@ -76,7 +77,7 @@ async function toggleFormula(anchor){
  const point={...before.location,type:'RichText',text:before.text};
  const png=await F.png(before.text);
  await check();
- return O.replace(point,{...png,source:before.text,id:crypto.randomUUID()},check);
+ return O.replace(point,png,check);
 }
 window.addEventListener('message',async event=>{
  if(event.origin!=='https://onenote.officeapps.live.com'||event.source!==parent||event.data?.channel!=='notemark.v2')return;

@@ -248,7 +248,7 @@ async function readPageMarkdown(){
   }
   if(blocks.some(item=>item.binary))await ctx.sync();
   for(const item of blocks)if(item.formula&&item.binary){
-   try{if(await formulas.imageDigest(item.binary.value)===item.formula.sha256){item.type='Formula';item.source=item.formula.source??formulas.markdown(item.formula.tex);}}catch{}
+   try{if(await formulas.imageDigest(item.binary.value)===item.formula.sha256){item.type='Formula';item.source=formulas.markdown(item.formula.tex);}}catch{}
   }
   return C.pageMarkdown(page.title,blocks,item=>{
    const paragraph=item.paragraph;

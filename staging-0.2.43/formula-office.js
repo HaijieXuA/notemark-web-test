@@ -38,7 +38,7 @@ async function load(point){return OneNote.run(async ctx=>{
  if(point.type==='RichText'){
   if(paragraph.richText.text!==point.text)throw Error('公式源码已经变化，请重新载入。');
   if(!point.text.trim().startsWith('$$')||!point.text.trim().endsWith('$$'))throw Error('请先在独立段落输入 $$ LaTeX $$，再载入源码。');
-  return {tex:F.tex(point.text),writable:true};
+  return {tex:F.tex(point.text),source:point.text,writable:true};
  }
  const description=paragraph.image.description,data=F.fromDescription(description);
  if(!data||point.description&&point.description!==description)throw Error('所选公式图片已变化。');
@@ -59,7 +59,7 @@ async function inserted(point,original,png,guard=async()=>{}){return OneNote.run
  if(images.length!==1)throw Error('不能唯一定位新公式图片；原内容保留。');
  const candidate=images[0],start=rows.indexOf(candidate),end=rows.indexOf(p);
  const extras=rows.filter(q=>!point.ids.includes(q.id)&&q!==candidate);
- if(start>=end||extras.some(q=>q.type!=='RichText'||rows.indexOf(q)<=start||rows.indexOf(q)>=end))throw Error('新公式周围结构发生变化；原内容保留。');
+ if(start>=end||end-start!==extras.length+1||extras.some(q=>q.type!=='RichText'||rows.indexOf(q)<=start||rows.indexOf(q)>=end))throw Error('新公式周围结构发生变化；原内容保留。');
  p.paragraphs.load('items/id');
  if(point.type==='RichText')p.richText.load('text');else p.image.load('description');
  for(const q of extras){q.richText.load('text');q.paragraphs.load('items/id');}
@@ -80,6 +80,12 @@ async function replace(point,png,guard=async()=>{}){
  if(pending?.point)throw Error('还有上次的公式插入待核对。请先点“完成上次尚未就绪的公式插入”，避免重复插图。');
  const original=await load(point);
  if(!original.writable)throw Error('公式图片已被编辑，不能用保存的源码覆盖；可以复制源码另建公式。');
+ const tex=F.tex(png.tex);
+ if(!/[\r\n]/.test(tex)){
+  const originalSource=original.tex===tex&&original.source;
+  const source=originalSource&&!/[\r\n]/.test(originalSource)?originalSource:'$$ '+tex+' $$';
+  png={...png,tex,source,id:crypto.randomUUID()};
+ }
  if(typeof png.base64!=='string'||png.base64.length>4000000||![png.width,png.height].every(n=>Number.isFinite(n)&&n>0&&n<=1000))throw Error('公式图片或尺寸无效。');
  const expectedSha256=await F.imageDigest(png.base64);
  const expectedPixels=await F.pixelDigest(png.base64).catch(()=>null);
@@ -117,6 +123,9 @@ async function waitForImage(point,original,png,guard,timeout=25000){
  return null;
 }
 async function finish(point,original,png,saved,guard,key){
+ const finalPoint={...point,type:'Image',paragraph:saved.paragraph,
+  ids:saved.ids.filter(id=>id!==point.paragraph&&!saved.extras.includes(id))};
+ const final={point:finalPoint,image:saved.image,description:saved.description};
  await OneNote.run(async ctx=>{
    const state=await pageOutlines(ctx);if(state.book.id!==point.notebook||state.page.id!==point.page)throw Error('页面已切换；原内容保留。');
    const o=state.outlines.find(o=>o.id===point.outline),rows=o?.paragraphs.items;
@@ -134,12 +143,25 @@ async function finish(point,original,png,saved,guard,key){
    if(p.paragraphs.items.length||point.type==='RichText'&&p.richText.text!==point.text||point.type==='Image'&&(p.image.description!==original.description||await F.imageDigest(oldBinary.value)!==original.sha256))throw Error('原内容在写入期间已被编辑，两份内容均保留。');
    if(blanks.some(x=>x.richText.text.trim()||x.paragraphs.items.length))throw Error('新增空段落已被编辑，停止清理。');
    await guard();
+   const pending=JSON.parse(localStorage.getItem(key));
+   if(!pending?.point)throw Error('公式待办记录已变化，原内容保留。');
+   localStorage.setItem(key,JSON.stringify({...pending,final}));
    for(const blank of blanks)blank.delete();
    p.delete();await ctx.sync();
   });
 
+ // Office may acknowledge the delete before the new document state is readable.
+ // Keep the pending record until a fresh context sees the complete replacement.
+ await verifyReplacement(final);
  try{localStorage.removeItem(key);}catch{}
  return {image:saved.image,tex:png.tex,description:saved.description};
+}
+async function verifyReplacement(final){
+ await OneNote.run(async ctx=>{
+  const {paragraph}=await resolve(ctx,final.point);
+  if(paragraph.image.id!==final.image||paragraph.image.description!==final.description)
+   throw Error('还未核对写入后的公式。请检查正文，避免重复操作。');
+ });
 }
 function readPending(point){
  try{
@@ -158,11 +180,17 @@ async function resumePending(guard=async()=>{}){
  });
  const pending=readPending(pointInView);
  if(!pending?.point)throw Error('当前笔记块没有待核对的公式。请先点击公式旁的正文。');
- if(pending.restoring)return finishRestore(pending.point,pending.restoring,guard);
+ if(pending.restoring)return finishRestore(pending,guard);
  if(typeof pending.tex!=='string')throw Error('待完成的公式记录无效。');
  if(!/^[a-f0-9]{64}$/.test(pending.expectedSha256||''))throw Error('旧记录缺少公式图片指纹；保留原文，请重新载入源码，不能猜测图片归属。');
  const {point,key}=pending;
  const savedRecord=localStorage.getItem(key);
+ if(pending.final&&sameOutline(pending.final.point,point)&&await verifyReplacement(pending.final).then(()=>true,()=>false)){
+  await guard();
+  if(localStorage.getItem(key)!==savedRecord)throw Error('待完成的公式记录已变化，请重新核对。');
+  localStorage.removeItem(key);
+  return {image:pending.final.image,tex:pending.tex,description:pending.final.description};
+ }
  const original={tex:pending.previous,sha256:point.sha256,description:pending.previousDescription??(point.type==='Image'?F.description(pending.previous,point.sha256):undefined)};
  const png={tex:F.tex(pending.tex),source:pending.source,id:pending.id,expectedSha256:pending.expectedSha256,expectedPixels:pending.expectedPixels};
  // This only locates and finalizes the single existing insertion. Never insert
@@ -189,7 +217,7 @@ async function restore(description,guard){
  const point=matches[0],data=await load(point);
  if(!data.writable)throw Error('公式图片尚未加载或已经变化。可从侧栏读取源码。');
  const pending=readPending(point);
- if(pending?.restoring&&pending.point.paragraph===point.paragraph&&pending.point.description===description)return finishRestore(pending.point,pending.restoring,guard);
+ if(pending?.restoring&&pending.point.paragraph===point.paragraph&&pending.point.description===description)return finishRestore(pending,guard);
  if(pending)throw Error('当前笔记块还有待核对的公式操作。请先在公式面板核对。');
  const source=data.source??'$$ '+data.tex+' $$';
  if(/[\r\n]/.test(source))throw Error('旧公式包含换行，请从侧栏复制 LaTeX 源码。');
@@ -204,13 +232,36 @@ async function restore(description,guard){
    localStorage.setItem(pendingKey(point),JSON.stringify({point,restoring:source}));
    wrote=true;paragraph.insertRichTextAsSibling('Before',escaped);await ctx.sync();
   });
-  return await finishRestore(point,source,guard);
+  return await finishRestore(readPending(point),guard);
  }catch(error){error.wrote=wrote;throw error;}
 }
-async function finishRestore(point,source,guard){
+async function finishRestore(pending,guard){
+ const {point,restoring:source,key}=pending;
  const description=point.description,data=F.fromDescription(description);
  if(!data||source!==(data.source??'$$ '+data.tex+' $$'))throw Error('待恢复的源码无法核对，图片已保留。');
- let verifiedId;
+ const record=localStorage.getItem(key);
+ function requireCurrentRecord(){
+  if(localStorage.getItem(key)!==record)throw Error('待恢复的公式记录已变化，请重新核对。');
+ }
+ async function verifySource(id){
+  const ids=point.ids.map(originalId=>originalId===point.paragraph?id:originalId);
+  await load({...point,type:'RichText',text:source,ids,paragraph:id});
+ }
+ if(pending.restoredId){
+  try{await verifySource(pending.restoredId);}
+  catch{
+   const original=await load(point).catch(()=>null);
+   if(!original?.writable||original.description!==description){
+    const error=Error('尚未确认公式图片已删除且源码完整，请检查原位置。');
+    error.wrote=true;throw error;
+   }
+   await guard();requireCurrentRecord();localStorage.removeItem(key);
+   return {undone:true};
+  }
+  await guard();requireCurrentRecord();localStorage.removeItem(key);
+  return {text:source};
+ }
+ let verifiedId,receipt;
  try{
   await OneNote.run(async ctx=>{
    const {book,page,outlines}=await pageOutlines(ctx);
@@ -224,19 +275,20 @@ async function finishRestore(point,source,guard){
    inserted.richText.load('text');inserted.paragraphs.load('items/id');await ctx.sync();
    if(inserted.richText.text!==source||inserted.paragraphs.items.length||image.paragraphs.items.length||image.image.description!==description||await F.imageDigest(binary.value)!==data.sha256)throw Error('恢复的源码或图片未通过核对，图片已保留。');
    await guard();
+   requireCurrentRecord();
+   receipt=JSON.stringify({...JSON.parse(record),restoredId:inserted.id});
+   localStorage.setItem(key,receipt);
    verifiedId=inserted.id;image.delete();await ctx.sync();
   });
-  const newIds=point.ids.map(id=>id===point.paragraph?verifiedId:id);
-  const result=await load({...point,type:'RichText',text:source,ids:newIds,paragraph:verifiedId});
-  if(!result.writable)throw Error('未能确认还原结果，请检查原位置。');
-  localStorage.removeItem(pendingKey(point));
+  await verifySource(verifiedId);
+  if(localStorage.getItem(key)===receipt)localStorage.removeItem(key);
   return {text:source};
  }catch(error){
   // Only allow a fresh attempt after the host has returned to the exact original
   // structure (e.g. after a failed write or undo). Never reinsert within this call.
   if(!verifiedId){
    const original=await load(point).catch(()=>null);
-   if(original?.writable&&original.description===description&&readPending(point)?.restoring===source)localStorage.removeItem(pendingKey(point));
+   if(original?.writable&&original.description===description&&localStorage.getItem(key)===record)localStorage.removeItem(key);
   }
   error.wrote=true;throw error;
  }
