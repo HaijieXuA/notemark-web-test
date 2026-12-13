@@ -1,10 +1,11 @@
 'use strict';
 const C=NoteMarkCore,$=id=>document.getElementById(id),controls=['convert','generate','inspect','exportpage'];
-let ready=false,busy=false,lastBridge=0,bridgeTypingFont=false,bridgeFormula=false;
+let ready=false,busy=false,lastBridge=0,bridgeTypingFont=false,bridgeFormula=false,bridgeHaruSpacing=false;
 function updateBridge(){const connected=Date.now()-lastBridge<4000;
  $('connection').textContent=connected?'扩展已连接':'扩展未连接：回车、⌘, 和高亮不可用';
  $('autoenter').disabled=!connected||!$('bridge').checked;
  $('autofont').disabled=!connected||!bridgeTypingFont;
+ $('haruspacing').disabled=!connected||!bridgeHaruSpacing;
  // Preserve the selected default while the extension is connecting.
 }
 setInterval(updateBridge,1000);
@@ -136,7 +137,7 @@ async function snapshot(hint,includeHtml=true,anchor=null,afterWrite=false,captu
  else if(!textLoaded){p.richText.load('text');await ctx.sync();}else if(listInfo)await ctx.sync();
  const info=listInfo?.value;let list=anchor?.list||dom?.list||null;if(info&&info.listType!=='None'){if(info.listType==='Number'&&info.numberType!=='Arabic')throw Error('暂不转换这种编号样式。');list={type:info.listType==='Number'?'ol':'ul',start:Math.max(1,Number(info.index)||1)};}
  const visualList=anchor?.visualList||dom?.visualList||null;if(location&&capture){location.list=list;location.visualList=visualList;location.displayHighlight=dom?.displayHighlight??null;}
- return {list,visualList,location,notebook:book.id,page:page.id,paragraph:p.id,text:C.stripEnd(p.richText.text),html:html?.value};
+ return {list,visualList,location,notebook:book.id,page:page.id,pageTitle:page.title,paragraph:p.id,text:C.stripEnd(p.richText.text),html:html?.value};
 });}
 const read=()=>new Promise((resolve,reject)=>Office.context.document.getSelectedDataAsync(Office.CoercionType.Text,r=>r.status===Office.AsyncResultStatus.Succeeded?resolve(r.value):reject(r.error)));
 const write=html=>new Promise((resolve,reject)=>Office.context.document.setSelectedDataAsync(html,{coercionType:Office.CoercionType.Html},r=>r.status===Office.AsyncResultStatus.Succeeded?resolve():reject(r.error)));
@@ -192,7 +193,8 @@ async function run(mode,fromBridge=false,anchor=null,transaction=null){
   if(before.list)await hostRemoveList(expected);
   const after=await snapshot(expected,false,anchor,true);
   if(after.text!==expected)throw Error('接口已返回，但正文未通过核对。请检查正文；未自动重试。');
-  const result={list:restoring?null:rendered.list,mode,generated:restoring,text:expected,readMs,writeMs,verifyMs:performance.now()-tw-writeMs,totalMs:performance.now()-start,paragraph:after.paragraph};report(result);status((restoring?'已根据当前格式生成 Markdown。':'已完成。')+' 耗时 '+Math.round(result.totalMs)+' ms。');return result;
+  const spacing=fromBridge&&transaction&&before.pageTitle.trim()==='NoteMark Web Test'&&$('haruspacing').checked&&!$('haruspacing').disabled?rendered?.spacing:null;
+  const result={list:restoring?null:rendered.list,mode,generated:restoring,text:expected,readMs,writeMs,verifyMs:performance.now()-tw-writeMs,totalMs:performance.now()-start,paragraph:after.paragraph,spacing};report(result);status((restoring?'已根据当前格式生成 Markdown。':'已完成。')+' 耗时 '+Math.round(result.totalMs)+' ms。');return result;
  }catch(e){e.wrote=wrote;status(e.message||String(e));report({error:e.message||String(e),code:e.code,location:e.debugInfo?.errorLocation,wrote});throw e;}
  finally{busy=false;controls.forEach(id=>$(id).disabled=!ready);}
 }
@@ -308,7 +310,7 @@ window.addEventListener('message',async e=>{
  if(e.origin!=='https://onenote.officeapps.live.com'||e.source!==parent)return;
  if(e.data?.channel==='notemark.host'){const p=hostPending.get(e.data.id);if(!p)return;clearTimeout(p.timer);hostPending.delete(e.data.id);e.data.ok?p.resolve():p.reject(Error(e.data.error));return;}
  if(e.data?.channel!=='notemark.v2')return;
- if(e.data.mode==='ping'){lastBridge=Date.now();bridgeTypingFont=e.data.bridgeTypingFont===true;bridgeFormula=e.data.bridgeFormula===true;updateBridge();}
+ if(e.data.mode==='ping'){lastBridge=Date.now();bridgeTypingFont=e.data.bridgeTypingFont===true;bridgeFormula=e.data.bridgeFormula===true;bridgeHaruSpacing=e.data.bridgeHaruSpacing===true;updateBridge();}
  if(e.data.mode!=='ping'&&!$('bridge').checked)return;
  const {id,mode}=e.data;if(typeof id!=='string'||!['convert','restore','toggle','generate','ping','anchor','continue','export-page'].includes(mode))return;
  const transaction=e.data.guardedWrites===true?id:null;

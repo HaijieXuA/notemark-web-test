@@ -107,7 +107,7 @@ function renderHaru(source,nativeList=null){
  const margin=heading===1?22.5:heading?Number((size*.8).toFixed(2)):parsed.list?5.25:6;
  const spacing='line-height:'+line+'pt;margin-top:'+margin+'pt;margin-bottom:'+margin+'pt';
  html=html.replace(/^<(h[1-6]|p)([^>]*)>/,(_,name,attrs)=>'<'+name+(attrs.includes('style="')?attrs.replace(/style="([^"]*)"/,(_,style)=>'style="'+style+';'+spacing+'"'):attrs+' style="'+spacing+'"')+'>');
- return {...parsed,text:prefix+parsed.text,html};
+ return {...parsed,text:prefix+parsed.text,html,spacing:parsed.list?null:{margin,preset:heading?'single':'one-and-a-half'}};
 }
 // Serialize only supported inline formatting; never silently discard other content.
 function markdownFromRuns(runs,heading=0){
