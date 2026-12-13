@@ -78,7 +78,7 @@ function renderHaru(source,nativeList=null){
  const font=heading?"Roboto Slab":"Glow Sans";
  const styles=['font-family:'+font,'color:'+(heading===1?'#461289':'#0c0c0c')];
  if(!heading||sizes[heading])styles.push('font-size:'+(heading?sizes[heading]:12)+'pt');
- if(heading)styles.push('font-weight:bold');
+ if(heading)styles.push('font-weight:bold','font-style:normal');
  // Explicit runs survive OneNote's single-family normalization better than a fallback list.
  if(heading)html=html.split(/(<[^>]+>|&(?:#\d+|#x[\da-f]+|[a-z]+);)/gi).map(part=>part.startsWith('<')||part.startsWith('&')?part:part.replace(/[\p{Script=Han}\u3000-\u303f\uff01-\uff60]+/gu,text=>'<span style="font-family:SimSun">'+text+'</span>')).join('');
 
@@ -126,7 +126,8 @@ function markdownFromRuns(runs,heading=0){
 }
 function mergeDisplayFormatting(runs,display,heading){
  const highlights=display?.ranges??[],bold=heading?display?.boldRanges??[]:[];
- if(!highlights.length&&!bold.length)return runs;
+ const headingBase=heading?display?.headingBaseRanges??[]:[];
+ if(!highlights.length&&!bold.length&&!headingBase.length)return runs;
  const text=runs.map(run=>run.text).join('');
  if(text!==display.text)throw Error('页面显示和正文接口的文字不同，无法核对高亮和粗体。');
  const marked=new Uint8Array(text.length);
@@ -138,15 +139,17 @@ function mergeDisplayFormatting(runs,display,heading){
  }
  mark(highlights,1,'高亮');
  mark(bold,2,'粗体');
+ mark(headingBase,4,'标题样式');
  let offset=0;
  return runs.flatMap(run=>{
   const parts=[];
   for(let start=0;start<run.text.length;){
-   const flags=marked[offset+start],explicitBold=!!(flags&2);
+   const flags=marked[offset+start],explicitBold=!!(flags&2),base=!!(flags&4);
    let end=start+1;
    while(end<run.text.length&&marked[offset+end]===flags)end++;
    parts.push({...run,text:run.text.slice(start,end),highlight:!!(run.highlight||(flags&1)),
-    bold:!!(run.bold||explicitBold),headingWeight:run.headingWeight&&!explicitBold});
+    bold:explicitBold||!!(run.bold&&!base),italic:!!(run.italic&&!(base&&(heading===4||heading===6))),
+    headingWeight:run.headingWeight&&!explicitBold});
    start=end;
   }
   offset+=run.text.length;
