@@ -204,14 +204,22 @@ async function run(mode,fromBridge=false,anchor=null,transaction=null){
 }
 async function continueList(anchor,transaction=null){
  if(!ready||busy)throw Error('正在处理，请稍后重试。');
- const prefix=anchor?.next;if(typeof prefix!=='string'||! /^(?:\d{1,9}\.|-)\u00a0$/.test(prefix))throw Error('无效的列表续项。');
+ const clearing=anchor?.clear===true;
+ const prefix=clearing?anchor.prefix:anchor?.next;
+ if(typeof prefix!=='string'||! /^(?:\d{1,9}\.|-)\u00a0$/.test(prefix))throw Error('无效的列表续项。');
+ if(clearing&&!transaction)throw Error('缺少列表退出校验，未清除编号。');
  busy=true;
  try{
-  const before=await snapshot('',false,anchor);if(before.text.trim()||C.stripEnd(await read()).trim())throw Error('下一行已有输入，取消自动续项。');
+  const before=await snapshot('',false,anchor),selected=C.stripEnd(await read());
+  if(clearing){
+   if(before.text!==prefix||(selected!==prefix&&selected!==prefix+'\u00a0'))throw Error('空列表项或选区已变化，未清除编号。');
+  }else if(before.text.trim()||selected.trim())throw Error('下一行已有输入，取消自动续项。');
   if(transaction)await checkBeforeWrite(transaction);
-  await write('<p><span style="font-family:Glow Sans SC Normal;font-size:12.5pt">'+C.esc(prefix)+'</span></p>');
-  const after=await snapshot(prefix,false,anchor,true);if(after.text!==prefix)throw Error('续项文字核对失败，请检查下一行。');
-  return {text:prefix};
+  const expected=clearing?'\u00a0':prefix;
+  await write('<p><span style="font-family:Glow Sans SC Normal;font-size:12.5pt">'+C.esc(expected)+'</span></p>');
+  const after=await snapshot(expected,false,anchor,true);
+  if(clearing?after.text.trim()!=='':after.text!==prefix)throw Error('列表项写入后核对失败，请检查当前段落。');
+  return {text:after.text};
  }catch(error){report({mode:'continue',error:error.message||String(error)});throw error;}
  finally{busy=false;}
 }
