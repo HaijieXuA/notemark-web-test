@@ -149,8 +149,11 @@ async function run(mode,fromBridge=false,anchor=null,transaction=null){
   const [before,selected]=await Promise.all([snapshot(selectedRequest,mode!=='convert',anchor),selectedRequest]);
   if(mode==='inspect'){report({context:before,selected});status('已读取当前段落。');return {};}
   const readMs=performance.now()-start;
-  const raw=C.stripEnd(selected);
-  if(!raw||raw!==before.text)throw Error('请完整选中当前段落，避免覆盖部分文字。');
+  const raw=before.text;
+  // Keep literal trailing spaces in the authoritative paragraph. Office can
+  // append one NBSP and a paragraph terminator to a complete bridge selection.
+  const sentinel=fromBridge&&anchor&&transaction&&typeof selected==='string'&&selected.startsWith(raw)&&/^\u00a0(?:\r\n|\r|\n)?$/.test(selected.slice(raw.length));
+  if(!raw||!sentinel&&C.stripEnd(selected)!==raw)throw Error('请完整选中当前段落，避免覆盖部分文字。');
   if((mode==='convert'||mode==='toggle')&&/^\s*\$\$/.test(raw)){
    if(typeof NoteMarkFormulaPane==='undefined')throw Error('公式面板未加载，请重新打开加载项。');
    const target=anchor?before:await snapshot(selectedRequest,false,null,false,true);
