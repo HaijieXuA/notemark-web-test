@@ -113,9 +113,10 @@ async function snapshot(hint,includeHtml=true,anchor=null,afterWrite=false,captu
   }else{
    const active=ps.items.find(item=>item.id===p.id);
    const expected=typeof dom?.expected==='string'?C.stripEnd(dom.expected):null;
-   if(p.isNullObject||expected!==null&&(active?.type!=='RichText'||C.stripEnd(active.richText.text)!==expected)){
+   const blank=expected!==null&&!expected.trim();
+   if(p.isNullObject||blank||expected!==null&&(active?.type!=='RichText'||C.stripEnd(active.richText.text)!==expected)){
     const candidate=ps.items[locateDomParagraph(dom,ps.items)];
-    if(expected!==null&&(candidate.type!=='RichText'||C.stripEnd(candidate.richText.text)!==expected))throw Error('编辑区和 OneNote 当前段落尚未同步，已取消转换。');
+    if(expected!==null&&(candidate.type!=='RichText'||(blank?C.stripEnd(candidate.richText.text).trim()!=='':C.stripEnd(candidate.richText.text)!==expected)))throw Error('编辑区和 OneNote 当前段落尚未同步，已取消转换。');
     p=candidate;textLoaded=true;
    }
    const index=ps.items.findIndex(x=>x.id===p.id);if(index<0)throw Error('无法记录当前段落位置。');
