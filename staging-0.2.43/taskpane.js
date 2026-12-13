@@ -317,7 +317,7 @@ window.addEventListener('message',async e=>{
  if(e.data.mode!=='ping'&&!$('bridge').checked)return;
  const {id,mode}=e.data;if(typeof id!=='string'||!['convert','restore','toggle','generate','ping','anchor','continue','export-page'].includes(mode))return;
  const transaction=e.data.guardedWrites===true?id:null;
- try{const result=mode==='ping'?{ready:await bridgeReady(),autoEnter:$('autoenter').checked,pageExport:true,autoBodyFont:$('autofont').checked,shortcutsEnabled:$('bridge').checked,formulaToggle:typeof NoteMarkFormulaPane!=='undefined'}:mode==='export-page'?await prepareExport():mode==='anchor'?await snapshot(undefined,false,null,false,true,e.data.anchor):mode==='continue'?await continueList(e.data.anchor,transaction):await run(mode,true,e.data.anchor,transaction);e.source.postMessage({channel:'notemark.v2',id,ok:true,result},e.origin);}
+ try{const result=mode==='ping'?{ready:e.data.anchor?.inTransaction!==true&&await bridgeReady(),autoEnter:$('autoenter').checked,pageExport:true,autoBodyFont:$('autofont').checked,shortcutsEnabled:$('bridge').checked,formulaToggle:typeof NoteMarkFormulaPane!=='undefined'}:mode==='export-page'?await prepareExport():mode==='anchor'?await snapshot(undefined,false,null,false,true,e.data.anchor):mode==='continue'?await continueList(e.data.anchor,transaction):await run(mode,true,e.data.anchor,transaction);e.source.postMessage({channel:'notemark.v2',id,ok:true,result},e.origin);}
  catch(err){e.source.postMessage({channel:'notemark.v2',id,ok:false,error:err.message||String(err),wrote:err.wrote},e.origin);}
 });
 if(typeof Office==='undefined')status('Office.js 未加载。');
