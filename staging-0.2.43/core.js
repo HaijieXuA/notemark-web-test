@@ -124,23 +124,29 @@ function markdownFromRuns(runs,heading=0){
  if(parse(source).text!==expected)throw Error('当前格式组合无法可靠生成 Markdown，正文未修改。');
  return source;
 }
-function mergeDisplayHighlight(runs,display){
- if(!display?.ranges?.length)return runs;
+function mergeDisplayFormatting(runs,display,heading){
+ const highlights=display?.ranges??[],bold=heading?display?.boldRanges??[]:[];
+ if(!highlights.length&&!bold.length)return runs;
  const text=runs.map(run=>run.text).join('');
- if(text!==display.text)throw Error('页面显示和正文接口的文字不同，无法核对高亮。');
+ if(text!==display.text)throw Error('页面显示和正文接口的文字不同，无法核对高亮和粗体。');
  const marked=new Uint8Array(text.length);
- for(const {start,end} of display.ranges){
-  if(!Number.isInteger(start)||!Number.isInteger(end)||start<0||end<=start||end>text.length)throw Error('无法核对高亮范围。');
-  marked.fill(1,start,end);
+ function mark(ranges,flag,label){
+  for(const {start,end} of ranges){
+   if(!Number.isInteger(start)||!Number.isInteger(end)||start<0||end<=start||end>text.length)throw Error('无法核对'+label+'范围。');
+   for(let i=start;i<end;i++)marked[i]|=flag;
+  }
  }
+ mark(highlights,1,'高亮');
+ mark(bold,2,'粗体');
  let offset=0;
  return runs.flatMap(run=>{
   const parts=[];
   for(let start=0;start<run.text.length;){
-   const highlight=marked[offset+start];
+   const flags=marked[offset+start],explicitBold=!!(flags&2);
    let end=start+1;
-   while(end<run.text.length&&marked[offset+end]===highlight)end++;
-   parts.push({...run,text:run.text.slice(start,end),highlight:!!(run.highlight||highlight)});
+   while(end<run.text.length&&marked[offset+end]===flags)end++;
+   parts.push({...run,text:run.text.slice(start,end),highlight:!!(run.highlight||(flags&1)),
+    bold:!!(run.bold||explicitBold),headingWeight:run.headingWeight&&!explicitBold});
    start=end;
   }
   offset+=run.text.length;
@@ -186,7 +192,7 @@ function fromHtml(html,nativeList=null,visualHint=null,{onlyIfFormatted=false,di
   for(const child of n.childNodes)walk(child,next);
  }
  walk(doc.body);
- runs=mergeDisplayHighlight(runs,displayHighlight);
+ runs=mergeDisplayFormatting(runs,displayHighlight,heading);
  let visibleList=null;
  const markerText=runs.map(r=>r.text).join('').match(/^(\d{1,9}\.|•)\u00a0{2}[\u00a0 ]/);
  if(markerText){
